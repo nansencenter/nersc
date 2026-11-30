@@ -25,7 +25,6 @@ module ecosmo_organic_matter
   use ecosmo_shared
   implicit none
   private
-  public type_ecosmo_organic_matter
 
   type,extends(type_base_model), public  :: type_ecosmo_organic_matter
     type (type_state_variable_id)         :: id_c

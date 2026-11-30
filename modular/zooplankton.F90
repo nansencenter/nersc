@@ -50,7 +50,6 @@ module ecosmo_zooplankton
     use ecosmo_shared
     implicit none
     private
-    public type_ecosmo_zooplankton
 
     type,extends(type_base_model), public  :: type_ecosmo_zooplankton
         type (type_state_variable_id),  allocatable,dimension(:) :: id_preyc,id_preychl

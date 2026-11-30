@@ -25,7 +25,6 @@ module ecosmo_caco3
     use ecosmo_shared
     implicit none
     private
-    public type_ecosmo_caco3
     type,extends(type_base_model), public :: type_ecosmo_caco3
         type (type_state_variable_id)     :: id_c
         type (type_state_variable_id)     :: id_alk, id_dic

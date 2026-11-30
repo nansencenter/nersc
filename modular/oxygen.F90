@@ -14,7 +14,6 @@ module ecosmo_oxygen
     use ecosmo_shared
     implicit none
     private
-    public type_ecosmo_oxygen
     type,extends(type_base_model), public  :: type_ecosmo_oxygen
         type (type_state_variable_id)         :: id_c
         type (type_state_variable_id)         :: id_no3, id_nh4, id_alk

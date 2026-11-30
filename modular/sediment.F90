@@ -15,7 +15,6 @@ module ecosmo_sediment
     use ecosmo_shared
     implicit none
     private
-    public type_ecosmo_sediment
     type,extends(type_base_model), public  :: type_ecosmo_sediment
         type (type_bottom_state_variable_id)         :: id_sed1, id_sed2, id_sed3, id_sed4
         type (type_state_variable_id)         :: id_no3, id_pho, id_sil, id_oxy, id_det, id_opa, id_alk, id_dic, id_nh4, id_caco3

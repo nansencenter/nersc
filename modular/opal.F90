@@ -25,7 +25,6 @@ module ecosmo_opal
     use ecosmo_shared
     implicit none
     private
-    public type_ecosmo_opal
 
     type,extends(type_base_model), public  :: type_ecosmo_opal
         type (type_state_variable_id)         :: id_c

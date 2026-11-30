@@ -61,8 +61,6 @@ module ecosmo_phy
     use ecosmo_shared
     implicit none
     private
-    public type_ecosmo_phy
-
 
     type,extends(type_base_model), public  :: type_ecosmo_phy
 

@@ -21,9 +21,6 @@ implicit none
 
 private
 
-!PUBLIC MEMBER FUNCTIONS:
-public type_ecosmo_nutrient
-
 ! !PUBLIC DERIVED TYPES:
 type,extends(type_base_model), public  :: type_ecosmo_nutrient
     type (type_state_variable_id)         :: id_c
