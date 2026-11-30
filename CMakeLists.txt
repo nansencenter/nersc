@@ -10,6 +10,7 @@ add_library(fabm_models_nersc OBJECT
             dvm/move.F90
 	        ice_algae/icealgae_G.F90
 	        light/light.F90
+            ice_wind/ice_wind.F90
             # MODULAR ECOSMO COMPONENTS
             modular/shared.F90
             modular/nutrient.F90

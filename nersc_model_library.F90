@@ -27,6 +27,7 @@ contains
       use dvm_move
       use fabm_nersc_icealgae_G
       use nersc_light
+      use nersc_ice_wind
       ! Add modular model components here
       use ecosmo_shared
       use ecosmo_nutrient
@@ -54,6 +55,7 @@ contains
          case ('dvm_move'); allocate(type_move::model)
          case ('icealgae_G'); allocate(type_nersc_icealgae_G::model)
          case ('light'); allocate(type_nersc_light::model)
+         case ('ice_wind'); allocate(type_nersc_ice_wind::model)
          ! Add modular model components here
          case ('ecosmo_shared');     allocate(type_ecosmo_shared::model)
          case ('ecosmo_nutrient');     allocate(type_ecosmo_nutrient::model)
