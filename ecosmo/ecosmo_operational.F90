@@ -10,7 +10,19 @@
 !
 ! !DESCRIPTION:
 !
-! The ECOSMO model is based on Daewel & Schrum (JMS, 2013)
+! Operational ECOSMO II(CHL) biogeochemical model based on Daewel & Schrum
+! (JMS, 2013) with dynamic Chl:C photo-acclimation (Geider et al., 1997;
+! Evans & Parslow, 1985), coccolithophores/CaCO3 (Keir, 1980), community-
+! dependent detritus sinking (Yumruktepe et al., 2022/2023), and optional
+! Wanninkhof (2014) / Weiss (1970) air-sea O2 exchange.
+!
+! Internal model currency:
+!   - Organic pools (phyto, zoo, det, dom, opa, caco3) and dissolved nutrients
+!     (no3, nh4, pho, sil) are carried in carbon-equivalent units [mg C m-3]
+!     assuming fixed Redfield stoichiometry C:N:P:Si = 106:16:1:16.
+!   - Chlorophyll-a is carried in [mg Chl m-3], dissolved oxygen in
+!     [mmol O2 m-3], carbonate variables (DIC, ALK) in [mmol m-3], and
+!     single-layer sediment pools (sed1..4) in [mg C m-2].
 !
 ! !USES:
    use fabm_types
@@ -28,7 +40,9 @@
    real(rk), parameter :: sedy0         = 86400.0_rk
    real(rk), parameter :: mmolm3_in_mll = 44.6608009_rk
 
-   ! Unit conversion factors (matching nersc/modular/shared.F90; intended to be multiplied)
+   ! Stoichiometric and unit conversion factors (matching nersc/modular/shared.F90).
+   ! Intended to be multiplied: converts between molar nutrient/O2/C units and
+   ! the internal carbon-mass currency [mg C m-3] (Redfield C:N = 6.625, C:P = 106).
    real(rk), parameter :: Nmmol_to_Cmmol      = 6.625_rk              ! redf(1)
    real(rk), parameter :: Pmmol_to_Cmmol      = 106.0_rk              ! redf(2)
    real(rk), parameter :: Simmol_to_Cmmol     = 6.625_rk              ! redf(3)
@@ -70,8 +84,10 @@
       type (type_diagnostic_variable_id)           :: id_nlim, id_plim, id_slim, id_llim
       type (type_horizontal_diagnostic_variable_id) :: id_tbsout
       ! community sinking identifiers
-      type (type_state_variable_id)                :: id_dsnk   ! variable that advects detritus sinking speeds
-      type (type_diagnostic_variable_id)           :: id_snkspd ! simulated average sinking speed
+      type (type_state_variable_id)                :: id_dsnk    ! variable that advects detritus sinking speeds
+      type (type_diagnostic_variable_id)           :: id_snkspd  ! simulated average sinking speed
+      type (type_diagnostic_variable_id)           :: id_wdet    ! column-integrated detritus sinking speed (m/s)
+      type (type_dependency_id)                    :: id_wdet_in ! read handle for id_wdet in get_vertical_movement
       ! coccolithophores + caco3 identifiers
       type (type_state_variable_id)                :: id_cocco, id_caco3
       type (type_dependency_id)                    :: id_Om_cal
@@ -133,7 +149,8 @@
       logical :: use_cyanos                     ! activates cyanobacteria, effective for low salinity conditions
       logical :: couple_co2                     ! activates PML (Blackford, 2004) carbon module
       logical :: not_0d                         ! module to run the model in 0d
-      logical :: use_community_sinking          ! activates community composition dependent sinking rates
+      logical :: use_community_sinking          ! activates community composition dependent sinking rates (via dsnk tracer)
+      logical :: use_column_sinking             ! activates biomass-weighted downward column sinking (no dsnk tracer)
       logical :: use_chl_in_PI_curve            ! activates chl-dependent light limitation
       logical :: turn_on_additional_diagnostics ! activates additional diagnostics for model debugging
       logical :: use_coccolithophores           ! activates coccolithophores
@@ -145,6 +162,7 @@
       ! Model procedures
       procedure :: initialize
       procedure :: do
+      procedure :: do_column
       procedure :: do_surface
       procedure :: do_bottom
       procedure :: get_light_extinction
@@ -192,6 +210,10 @@
       call self%get_parameter(self%use_chl,                        'use_chl',                        '', 'switch chlorophyll/c dynamics',                    default=.true.)
       call self%get_parameter(self%not_0d,                         'not_0d',                         '', 'do not run the model in a 0D box',                 default=.true.)
       call self%get_parameter(self%use_community_sinking,          'use_community_sinking',          '', 'community composition dependent sinking rates',    default=.false.)
+      call self%get_parameter(self%use_column_sinking,             'use_column_sinking',             '', 'column-integrated biomass-weighted sinking',       default=.false.)
+      if (self%use_community_sinking .and. self%use_column_sinking) then
+         call self%fatal_error('initialize', 'use_community_sinking and use_column_sinking are mutually exclusive')
+      end if
       call self%get_parameter(self%use_chl_in_PI_curve,            'use_chl_in_PI_curve',            '', 'activated chl dependent light limitation',         default=.false.)
       call self%get_parameter(self%turn_on_additional_diagnostics, 'turn_on_additional_diagnostics', '', 'activates additional diagnostics for debugging',   default=.false.)
       call self%get_parameter(self%use_coccolithophores,           'use_coccolithophores',           '', 'switch coccolithophores',                          default=.false.)
@@ -303,7 +325,10 @@
       call self%get_parameter(self%ndissC,     'ndissC',     '-',          'power of the dissolution law (Keir 1980)',                          default=2.22_rk)
       call self%get_parameter(self%fdissC,     'fdissC',     '-',          'fraction of grazed calcite dissolved in gut',                       default=0.5_rk)
 
-      ! Chlorophyll-a & P-I curve parameters (C-based; YAML uses C:Chl, inverted once here to Chl:C)
+      ! Chlorophyll-a & P-I curve parameters (C-based):
+      ! YAML specifies intuitive C:Chl bounds [mgC/mgChl] (matching c2chl_* diagnostics),
+      ! inverted once here to Chl:C [mgChl/mgC] so MINc2chl -> MAXchl2c (low-light ceiling)
+      ! and MAXc2chl -> MINchl2c (high-light floor) with zero division cost in do().
       call self%get_parameter(min_c2chl, 'MINc2chlPs',    'mgC/mgChl', 'minimum C to Chl ratio Ps',    default=20.77_rk)
       call self%get_parameter(max_c2chl, 'MAXc2chlPs',    'mgC/mgChl', 'maximum C to Chl ratio Ps',    default=159.13_rk)
       self%MAXchl2cPs = 1.0_rk / min_c2chl
@@ -437,6 +462,13 @@
       call self%register_diagnostic_variable(self%id_netpp,    'netpp',    'mgC/m**3/s', &
          'net primary production rate',   output=output_time_step_averaged)
 
+      if (self%use_column_sinking) then
+         call self%register_diagnostic_variable(self%id_wdet, 'wdet', 'm/s', &
+            'column-integrated detritus sinking speed', source=source_do_column, output=output_none)
+         call self%register_dependency(self%id_wdet_in, 'wdet_in', 'm/s', 'column-integrated detritus sinking speed')
+         call self%request_coupling(self%id_wdet_in, 'wdet')
+      end if
+
       if (self%turn_on_additional_diagnostics) then
          call self%register_diagnostic_variable(self%id_parmean_diag, 'parmean',  'W/m**2',       &
             'daily-mean photosynthetically active radiation', output=output_time_step_averaged)
@@ -455,6 +487,9 @@
          if (self%use_community_sinking) then
             call self%register_diagnostic_variable(self%id_snkspd, 'snkspd', 'm/d', &
                'daily-mean detritus sinking speed', output=output_time_step_averaged)
+         else if (self%use_column_sinking) then
+            call self%register_diagnostic_variable(self%id_snkspd, 'snkspd', 'm/d', &
+               'daily-mean detritus sinking speed', source=source_do_column, output=output_time_step_averaged)
          end if
          if (self%use_chl) then
             call self%register_diagnostic_variable(self%id_c2chl_fla, 'c2chl_fla', 'mgC/mgCHL', &
@@ -683,18 +718,20 @@
       ! -------------------------------------------------------------------
       ! Temperature, nutrient, and light limitation factors
       ! -------------------------------------------------------------------
-      ! remineralisation rates
+      ! Temperature-dependent organic matter remineralisation (Daewel & Schrum, 2013);
+      ! labile DOM remineralises 10x faster than particulate detritus.
       frem    = self%reminD * (1._rk + 20._rk * (temp**2 / (13._rk**2 + temp**2)))
       fremDOM = 10.0_rk * frem
 
-      ! cyanobacteria temperature dependence
+      ! Cyanobacteria growth is restricted to brackish water (S <= 10) and sufficient daily surface PAR
       if ((salt <= 10.0) .and. (mean_surface_par > self%bg_growth_minimum_daily_rad)) then
          Tbg = 1.0_rk / (1.0_rk + exp(self%TctrlBG * (self%TrefBG - temp)))
       else
          Tbg = 0.0_rk
       end if
 
-      ! nutrient limitation factors
+      ! Michaelis-Menten nutrient limitation factors (with NH4 inhibition of NO3 uptake
+      ! via exp(-psi*nh4), and a minimum silicate threshold SiUptLim for diatom uptake)
       up_nh4 = nh4 / (self%rNH4 + nh4)
       up_no3 = no3 / (self%rNO3 + no3) * exp(-self%psi * nh4)
       up_n   = up_nh4 + up_no3
@@ -702,11 +739,12 @@
       t_sil  = max(sil - self%SiUptLim, 0.0_rk)
       up_sil = t_sil / (self%rSi + t_sil)
 
-      ! exudation multipliers
+      ! Fraction of gross primary production exuded as labile DOM under nutrient stress
+      ! (inactive by default when exulim = 0 and qexcr = 0)
       exu_dia = min(1.0_rk, ((1.0_rk - min(up_n, up_pho, up_sil)) * self%exulim + self%qexcr)) * dia_loss
       exu_fla = min(1.0_rk, ((1.0_rk - min(up_n, up_pho))         * self%exulim + self%qexcr)) * fla_loss
 
-      ! coccolithophore-specific nutrient limitation
+      ! Coccolithophore-specific nutrient limitation (distinct half-saturation constants)
       if (self%use_coccolithophores) then
          up_nh4_cocco = nh4 / (self%rNH4cocco + nh4)
          up_no3_cocco = no3 / (self%rNO3cocco + no3) * exp(-self%psi * nh4)
@@ -720,7 +758,9 @@
          up_n_cocco   = 0.0_rk
       end if
 
-      ! light limitation and specific growth factors
+      ! Light limitation and Liebig-minimum growth factors (phi_j):
+      ! use_chl_in_PI_curve = true uses Evans & Parslow (1985) with dynamic Chl:C;
+      ! otherwise falls back to the classic tanh(aa * PAR) formulation.
       if (self%use_chl_in_PI_curve) then
          blightFLA = max(((flachl/fla)*self%alfaPs*par) / sqrt(self%muPs**2 + (flachl/fla)**2 * self%alfaPs**2 * (par**2)), 0.0_rk)
          blightDIA = max(((diachl/dia)*self%alfaPl*par) / sqrt(self%muPl**2 + (diachl/dia)**2 * self%alfaPl**2 * (par**2)), 0.0_rk)
@@ -776,7 +816,9 @@
       end if
       ExuTot = ExuPs + ExuPl + ExuBg + ExuCocco
 
-      ! dynamic chlorophyll-a to C ratio (Geider et al., 1997)
+      ! Dynamic chlorophyll-a synthesis ratio (Geider et al., 1997):
+      ! allocates more Chl under low light / nutrient-replete conditions, clamped to [MINchl2c, MAXchl2c].
+      ! The 0.01 floor on specific growth prevents division-by-zero / collapse under dark winter conditions.
       if (self%use_chl) then
          chl2c_fla = self%MAXchl2cPs * max(0.01, Ps_prod) * self%muPs * fla / (self%alfaPs * par * flachl)
          chl2c_dia = self%MAXchl2cPl * max(0.01, Pl_prod) * self%muPl * dia / (self%alfaPl * par * diachl)
@@ -792,7 +834,9 @@
          end if
       end if
 
-      ! zooplankton available food pools and Holling-III grazing fluxes
+      ! Zooplankton available food pools (Fs: microzoo, Fl: mesozoo) and Holling Type III grazing fluxes:
+      ! quadratic prey response prey^2 / (Rg^2 + F^2) provides low-biomass prey refuge;
+      ! predator biomass is folded directly into Zson*/Zlon* so all fluxes are in [mg C m-3 s-1].
       Fs = self%prefZsPs * fla + self%prefZsPl * dia + self%prefZsD * det
       Fl = self%prefZlPs * fla + self%prefZlPl * dia + self%prefZlZs * microzoo + self%prefZlD * det
       if (self%couple_ice) then
@@ -854,8 +898,12 @@
       egesZl = (1.0_rk - self%gammaZlp) * ingZlP + (1.0_rk - self%gammaZd) * ZlonD
       egesDf = (1.0_rk - self%gammaZd) * (ZsonDf + ZlonDf)
 
-      ! redox regime switches and nitrification rate
-      Onitr       = 0.01_rk * O2ml_l_to_O2mmol_m3 ! according to Neumann (Onitr in mlO2/l; see also Stigebrand and Wulff)
+      ! Mutually exclusive pelagic redox regime switches and nitrification rate:
+      !   oxy > 0             -> oxic respiration + nitrification (f_O2pos = 1)
+      !   oxy <= 0 & no3 > 0  -> suboxic denitrification, 5x NO3 demand per N-equiv remineralised (f_denit = 1)
+      !   oxy <= 0 & no3 <= 0 -> anoxic sulfate reduction tracked as negative O2 equivalents (f_SO4resp = 1)
+      !   f_O2resp = f_O2pos + f_SO4resp applies O2-equivalent respiration to both oxic and sulfidic regimes.
+      Onitr       = 0.01_rk * O2ml_l_to_O2mmol_m3 ! Neumann et al. (2002) half-sat (0.01 ml O2/L -> mmol O2/m3)
       nitrif_rate = 0.0_rk
       f_O2pos     = 0.0_rk
       f_denit     = 0.0_rk
@@ -872,7 +920,8 @@
       end if
       f_O2resp = f_O2pos + f_SO4resp
 
-      ! mortality, excretion, and predator-closure fluxes
+      ! Mortality (linear + saturating high-biomass term m2*B/(B+Km2)), zooplankton excretion,
+      ! and linear top-predator closure (zpr) fluxes [mg C m-3 s-1]
       highMortPs = self%m2Ps * (fla / (fla + self%Km2Ps))
       highMortPl = self%m2Pl * (dia / (dia + self%Km2Pl))
       highMortZs = self%m2Zs * (microzoo / (microzoo + self%Km2Zs))
@@ -913,7 +962,10 @@
       denit  = 5.0_rk * f_denit * remtot
       dissO  = self%regenSi * opa
 
-      ! CaCO3 production and dissolution
+      ! Calcite (CaCO3) production and dissolution:
+      ! Rain ratio Rstar scales with calcite oversaturation (Om_cal > 1) and temperature;
+      ! calcite enters detrital CaCO3 from non-DOM coccolithophore mortality (1-frr) and
+      ! undissolved grazed calcite (1-fdissC). Undersaturated dissolution follows Keir (1980).
       if (self%use_coccolithophores) then
          Rstar     = self%Rain0 * max(0.0_rk, (Om_cal - 1.0_rk) / (Om_cal - 1.0_rk + self%Kcalom))
          Rstar     = Rstar * (max(temp, 0.0_rk) / (2.0_rk + max(temp, 0.0_rk)))
@@ -1017,7 +1069,9 @@
       _SET_ODE_(self%id_sil, -ProdPl + dissO)
       _SET_ODE_(self%id_opa, mortPl + ZsonPl + ZlonPl - dissO)
 
-      ! oxygen
+      ! Oxygen [mmol O2 m-3 s-1]:
+      ! Photosynthetic O2:N stoichiometry is 6.625 on NH4 and 8.125 on NO3 (+1.5 from NO3 reduction);
+      ! nitrification consumes 2 mol O2 per mol NH4 oxidised.
       rhs_oxy = ((6.625_rk*up_nh4 + 8.125_rk*up_no3 + 1.0e-10_rk)/(up_n + 1.0e-10_rk) * (Prod_Dia_Fla + ProdBg) &
                + (6.625_rk*up_nh4_cocco + 8.125_rk*up_no3_cocco + 1.0e-10_rk)/(up_n_cocco + 1.0e-10_rk) * ProdCocco &
                - f_O2pos  * 6.625_rk * excrmin &
@@ -1030,7 +1084,10 @@
          _SET_ODE_(self%id_caco3, rhs_caco3)
       end if
 
-      ! carbonate dynamics
+      ! Carbonate dynamics [mmol m-3 s-1]:
+      ! DIC tracks net respiration minus primary production and net calcification (rhs_caco3);
+      ! ALK tracks +NH4 - NO3 transformations, anoxic H2S alkalinity gain (-0.5*rhs_oxy when oxy<=0),
+      ! and -2 mol ALK per mol CaCO3 precipitated.
       if (self%couple_co2) then
          rhs = Cmg_to_Cmmol * (excrmin + remtot - Prod_Dia_Fla - ProdBg - ProdCocco - rhs_caco3)
          _SET_ODE_(self%id_dic, rhs)
@@ -1099,6 +1156,83 @@
 !-----------------------------------------------------------------------
 !BOP
 !
+! !IROUTINE: Column-integrated detritus sinking speed (no dsnk tracer)
+!
+! !INTERFACE:
+   subroutine do_column(self, _ARGUMENTS_DO_COLUMN_)
+      class (type_nersc_ecosmo_operational), intent(in) :: self
+      _DECLARE_ARGUMENTS_DO_COLUMN_
+!
+! !LOCAL VARIABLES:
+      real(rk) :: dz, temp, frem, decay
+      real(rk) :: dia, fla, cocco, bg, microzoo, mesozoo
+      real(rk) :: S_det, S_snk, F_det, F_snk, w_det
+!EOP
+!-----------------------------------------------------------------------
+!BOC
+      if (.not. self%use_column_sinking) return
+
+      F_det = 0.0_rk
+      F_snk = 0.0_rk
+      w_det = self%sinkDet
+
+      _DOWNWARD_LOOP_BEGIN_
+         _GET_(self%id_thickness, dz)
+         _GET_(self%id_temp,      temp)
+         _GET_(self%id_dia,       dia)
+         _GET_(self%id_fla,       fla)
+         _GET_(self%id_microzoo,  microzoo)
+         _GET_(self%id_mesozoo,   mesozoo)
+         if (self%use_coccolithophores) then
+            _GET_(self%id_cocco, cocco)
+         else
+            cocco = 0.0_rk
+         end if
+         if (self%use_cyanos) then
+            _GET_(self%id_bg, bg)
+         else
+            bg = 0.0_rk
+         end if
+
+         frem  = self%reminD * (1._rk + 20._rk * (temp**2 / (13._rk**2 + temp**2)))
+         decay = exp(-frem * dz / max(w_det, 1.0e-10_rk))
+
+         ! Steady-state vertical integration of flux-weighted sinking speed
+         ! (standing-stock biomass proxy; exact 2-moment analogue of dsnk/det)
+         S_det = max(dia, 0.0_rk) + max(fla, 0.0_rk) + max(microzoo, 0.0_rk) + max(mesozoo, 0.0_rk)
+         S_snk = max(dia, 0.0_rk)      * self%sinkDiaD &
+               + max(fla, 0.0_rk)      * self%sinkFlaD &
+               + max(microzoo, 0.0_rk) * self%sinkMicD &
+               + max(mesozoo, 0.0_rk)  * self%sinkMesD
+         if (self%use_coccolithophores) then
+            S_det = S_det + max(cocco, 0.0_rk)
+            S_snk = S_snk + max(cocco, 0.0_rk) * self%sinkCoccoD
+         end if
+         if (self%use_cyanos .and. self%sinkBgD > 0.0_rk) then
+            S_det = S_det + max(bg, 0.0_rk)
+            S_snk = S_snk + max(bg, 0.0_rk) * self%sinkBgD
+         end if
+
+         F_det = F_det * decay + S_det * dz
+         F_snk = F_snk * decay + S_snk * dz
+
+         if (F_det > 1.0e-20_rk) then
+            w_det = F_snk / F_det
+         else
+            w_det = self%sinkDet
+         end if
+
+         _SET_DIAGNOSTIC_(self%id_wdet, w_det)
+         if (self%turn_on_additional_diagnostics) then
+            _SET_DIAGNOSTIC_(self%id_snkspd, w_det * sedy0)
+         end if
+      _DOWNWARD_LOOP_END_
+   end subroutine do_column
+!EOC
+
+!-----------------------------------------------------------------------
+!BOP
+!
 ! !IROUTINE: Surface fluxes for the ECOSMO model
 !
 ! !INTERFACE:
@@ -1129,7 +1263,10 @@
          bg = 0.0_rk
       end if
 
-      ! Optional oxygen exchange formulation (default is Daewel & Schrum 2013)
+      ! Air-sea O2 gas exchange [mmol O2 m-2 s-1]:
+      !   true  -> wind-driven Wanninkhof (2014) piston velocity + Weiss (1970) saturation (NIVA ERSEM)
+      !   false -> constant 1 m/d piston velocity + Benson & Krause (1984) saturation (Daewel & Schrum, 2013)
+      ! Both options scale the open-water transfer velocity by (1 - icearea).
       if (self%use_niva_ersem_oxygen_exchange) then
          _GET_SURFACE_(self%id_wind, wnd)
          ! NIVA ERSEM oxygen exchange
@@ -1230,12 +1367,14 @@
 
       ! -------------------------------------------------------------------
       ! Redox regime switches, shear stress, and remineralisation rates
+      ! (4 benthic pools: sed1=organic C/N, sed2=opal Si, sed3=adsorbed P, sed4=CaCO3)
       ! -------------------------------------------------------------------
       nitrif_rate = 0.0_rk
       f_O2pos     = 0.0_rk
       f_denit     = 0.0_rk
       f_SO4resp   = 0.0_rk
       if (oxy > 0.0_rk) then
+         ! Benthic nitrification uses a higher O2 half-saturation (0.1 ml O2/L) than pelagic (0.01 ml O2/L)
          nitrif_rate = 0.1_rk/secs_pr_day * exp(temp*0.11_rk) * oxy/((0.1_rk*O2ml_l_to_O2mmol_m3)+oxy)
          f_O2pos     = 1.0_rk
       else
@@ -1246,16 +1385,19 @@
          end if
       end if
 
-      ! critical bottom shear stress: resuspension vs. sedimentation
+      ! Critical bottom shear stress: mutually exclusive resuspension (tbs >= crBotStr)
+      ! vs. sedimentation (tbs < crBotStr); resuspension saturates at self%resuspRt for tbs >= 2
       if (tbs >= self%crBotStr) then
-         Rsd = min(self%resuspRt, self%resuspRt * tbs**2 / 4.0_rk) ! at tbs >= 2, resuspension saturates at self%resuspRt
+         Rsd = min(self%resuspRt, self%resuspRt * tbs**2 / 4.0_rk)
          Rds = 0.0_rk
       else
          Rsd = 0.0_rk
          Rds = self%sedimRt
       end if
 
-      ! sediment remineralisation rates in dependence of available oxygen
+      ! Temperature-dependent benthic organic remineralisation rates:
+      ! Under oxic conditions (oxy > 0), total sed1 C/P mineralisation is 2*Rsa*sed1:
+      ! half (Rsa*sed1) is released as NH4 and half is lost to coupled benthic nitrification-denitrification.
       if (oxy > 0.0_rk) then
          Rsa     = self%reminSED * exp(self%TctrlDenit * temp)
          Rsdenit = 0.0_rk
@@ -1270,7 +1412,7 @@
       ! remineralisation, denitrification, dissolution, P release)
       ! -------------------------------------------------------------------
 
-      ! sedimentation fluxes with depletion guard
+      ! Sedimentation fluxes with depletion guard (zeroed if flux over 200 s exceeds bottom-cell inventory)
       if (self%couple_ice) then
          det_sedimentation = Rds * (det + detf)
       else
@@ -1293,7 +1435,7 @@
          caco3_sedimentation = 0.0_rk
       end if
 
-      ! resuspension and burial fluxes
+      ! Resuspension and quadratic permanent burial fluxes (prevents unbounded sediment accumulation)
       resusp_sed1 = Rsd * sed1
       resusp_sed2 = Rsd * sed2
       bur_sed1    = (2.0e-3_rk * self%burialRt * sed1) * sed1
@@ -1321,8 +1463,10 @@
                  + 2.0_rk * nitrif_rate * Rsa * sed1) &
                 * Cmmol_to_Nmmol * Cmg_to_Cmmol
 
+      ! Redox-dependent benthic phosphate release (Neumann et al., 2002):
+      ! oxic Fe-oxide adsorption retains a fraction (RelSEDp1*yt1) in sed3; anoxia releases P freely.
       if (oxy > 0.0_rk) then
-         yt2      = oxy / 375.0_rk ! normalised as in Neumann et al. (2002)
+         yt2      = oxy / 375.0_rk ! O2 normalised by 375 mmol O2 m-3
          yt1      = yt2**2.0_rk / (self%RelSEDp2**2.0_rk + yt2**2.0_rk)
          releaseP = Rsa_p * (1.0_rk - self%RelSEDp1 * yt1) * sed3
       else
@@ -1479,6 +1623,8 @@
 !BOC
       _LOOP_BEGIN_
 
+      ! Community-dependent detritus sinking: recover flux-weighted speed w_avg = dsnk / det
+      ! and clamp to [min, max] of constituent detritus sinking rates (opal & CaCO3 sink at sinkOPAL).
       if (self%use_community_sinking) then
          _GET_(self%id_det,  det)
          _GET_(self%id_dsnk, dsnk)
@@ -1498,6 +1644,16 @@
          _SET_VERTICAL_MOVEMENT_(self%id_det,  -meanspd)
          _SET_VERTICAL_MOVEMENT_(self%id_dsnk, -meanspd)
          _SET_VERTICAL_MOVEMENT_(self%id_opa,  -self%sinkOPAL)
+         if (self%use_coccolithophores) then
+            _SET_VERTICAL_MOVEMENT_(self%id_caco3, -self%sinkOPAL)
+         end if
+      else if (self%use_column_sinking) then
+         _GET_(self%id_wdet_in, meanspd)
+         if (self%couple_ice) then
+            _SET_VERTICAL_MOVEMENT_(self%id_detf, -self%sinkIdet)
+         end if
+         _SET_VERTICAL_MOVEMENT_(self%id_det, -meanspd)
+         _SET_VERTICAL_MOVEMENT_(self%id_opa, -self%sinkOPAL)
          if (self%use_coccolithophores) then
             _SET_VERTICAL_MOVEMENT_(self%id_caco3, -self%sinkOPAL)
          end if
