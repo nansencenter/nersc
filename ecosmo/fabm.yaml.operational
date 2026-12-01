@@ -108,15 +108,15 @@ instances:
       Km2Cocco: 285.18    # half saturation biomass for high mortality rate Coccoliths  (mgC/m3)
 
       # chlorophyll parameters
-      MAXchl2nCocco: 3.08   # maximum Chl to N ratio Coccoliths      (mgChl/mmolN)
-      MAXchl2nPl: 2.95      # maximum Chl to N ratio Pl              (mgChl/mmolN)
-      MAXchl2nPs: 3.39      # maximum Chl to N ratio Ps              (mgChl/mmolN)
-      MINchl2nCocco: 0.265  # minimum Chl to N ratio Coccoliths      (mgChl/mmolN)
-      MINchl2nPl: 0.265     # minimum Chl to N ratio Pl              (mgChl/mmolN)
-      MINchl2nPs: 0.265     # minimum Chl to N ratio Ps              (mgChl/mmolN)
-      alfaCocco: 0.0259     # initial slope P-I curve coccoliths     (mmolN m2/(mgChl day W)**-1)
-      alfaPl: 0.0595        # initial slope P-I curve Pl             (mmolN m2/(mgChl day W)**-1)
-      alfaPs: 0.0369        # initial slope P-I curve Ps             (mmolN m2/(mgChl day W)**-1)
+      MAXc2chlCocco: 300.25   # maximum C to Chl ratio Coccoliths      (mgC/mgChl)
+      MAXc2chlPl: 300.25      # maximum C to Chl ratio Pl              (mgC/mgChl)
+      MAXc2chlPs: 300.25      # maximum C to Chl ratio Ps              (mgC/mgChl)
+      MINc2chlCocco: 25.83    # minimum C to Chl ratio Coccoliths      (mgC/mgChl)
+      MINc2chlPl: 26.97       # minimum C to Chl ratio Pl              (mgC/mgChl)
+      MINc2chlPs: 23.47       # minimum C to Chl ratio Ps              (mgC/mgChl)
+      alfaCocco: 2.060765875  # initial slope P-I curve coccoliths     (mgC m2/(mgChl day W)**-1)
+      alfaPl: 4.734191875     # initial slope P-I curve Pl             (mgC m2/(mgChl day W)**-1)
+      alfaPs: 2.935994625     # initial slope P-I curve Ps             (mgC m2/(mgChl day W)**-1)
 
       # biological light attenuation constants
       EXdet: 0.0    # det self-shading                (m**2/molC)    
@@ -170,9 +170,9 @@ instances:
 
       # parameters that are not in default use by NERSC, and will only matter if swithes are set accordingly
       # if use_cyanos = true
-      MAXchl2nBG: 2.94    # maximum Chl to N ratio Cyanobacteria  (BG)     (mgChl/mmolN)
-      MINchl2nBG: 0.265   # minimum Chl to N ratio Cyanobacteria  (BG)     (mgChl/mmolN)
-      alfaBG: 0.0393      # initial slope P-I curve Cyanobacteria (BG)     (mmolN m2/(mgChl day W)**-1)
+      MAXc2chlBG: 300.25      # maximum C to Chl ratio Cyanobacteria   (BG)    (mgC/mgChl)
+      MINc2chlBG: 27.06       # minimum C to Chl ratio Cyanobacteria   (BG)    (mgC/mgChl)
+      alfaBG: 3.126953625     # initial slope P-I curve Cyanobacteria  (BG)    (mgC m2/(mgChl day W)**-1)
       prefZlBG: 0.0       # Grazing preference Zl on Cyanobacteria         (-) 
       prefZsBG: 0.0       # Grazing preference Zs on Cyanobacteria         (-)
       bg_growth_minimum_daily_rad: 120.0

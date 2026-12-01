@@ -102,9 +102,9 @@
       real(rk) :: surface_deposition_no3, surface_deposition_nh4
       real(rk) :: surface_deposition_pho, surface_deposition_sil
       real(rk) :: nfixation_minimum_daily_par, bg_growth_minimum_daily_rad
-      real(rk) :: MAXchl2nPs, MINchl2nPs
-      real(rk) :: MAXchl2nPl, MINchl2nPl
-      real(rk) :: MAXchl2nBG, MINchl2nBG
+      real(rk) :: MAXchl2cPs, MINchl2cPs
+      real(rk) :: MAXchl2cPl, MINchl2cPl
+      real(rk) :: MAXchl2cBG, MINchl2cBG
       real(rk) :: alfaPl, alfaPs, alfaBG
       ! ice-algae parameter
       real(rk) :: sinkIdet
@@ -120,7 +120,7 @@
       ! coccolithophore + caco3 parameters
       real(rk) :: prefZsCocco, prefZlCocco
       real(rk) :: muCocco, mortCocco
-      real(rk) :: alfaCocco, MAXchl2nCocco, MINchl2nCocco, aaCocco
+      real(rk) :: alfaCocco, MAXchl2cCocco, MINchl2cCocco, aaCocco
       real(rk) :: rNH4cocco, rNO3cocco, rPO4cocco
       real(rk) :: GrZlCocco, GrZsCocco
       real(rk) :: sinkCocco
@@ -181,7 +181,7 @@
 !     Added chlorophyll-a dependent light-limitation
 !
 ! !LOCAL VARIABLES:
-!  Everything else taken from yaml file
+      real(rk) :: min_c2chl, max_c2chl
 !EOP
 !-----------------------------------------------------------------------
 !BOC
@@ -303,19 +303,31 @@
       call self%get_parameter(self%ndissC,     'ndissC',     '-',          'power of the dissolution law (Keir 1980)',                          default=2.22_rk)
       call self%get_parameter(self%fdissC,     'fdissC',     '-',          'fraction of grazed calcite dissolved in gut',                       default=0.5_rk)
 
-      ! Chlorophyll-a & P-I curve parameters
-      call self%get_parameter(self%MINchl2nPs,    'MINchl2nPs',    'mgChl/mmolN',               'minimum Chl to N ratio Ps',    default=0.50_rk,   scale_factor=Cmmol_to_Nmmol*Cmg_to_Cmmol)
-      call self%get_parameter(self%MAXchl2nPs,    'MAXchl2nPs',    'mgChl/mmolN',               'maximum Chl to N ratio Ps',    default=3.83_rk,   scale_factor=Cmmol_to_Nmmol*Cmg_to_Cmmol)
-      call self%get_parameter(self%MINchl2nPl,    'MINchl2nPl',    'mgChl/mmolN',               'minimum Chl to N ratio Pl',    default=0.50_rk,   scale_factor=Cmmol_to_Nmmol*Cmg_to_Cmmol)
-      call self%get_parameter(self%MAXchl2nPl,    'MAXchl2nPl',    'mgChl/mmolN',               'maximum Chl to N ratio Pl',    default=2.94_rk,   scale_factor=Cmmol_to_Nmmol*Cmg_to_Cmmol)
-      call self%get_parameter(self%MINchl2nBG,    'MINchl2nBG',    'mgChl/mmolN',               'minimum Chl to N ratio BG',    default=0.50_rk,   scale_factor=Cmmol_to_Nmmol*Cmg_to_Cmmol)
-      call self%get_parameter(self%MAXchl2nBG,    'MAXchl2nBG',    'mgChl/mmolN',               'maximum Chl to N ratio BG',    default=3.83_rk,   scale_factor=Cmmol_to_Nmmol*Cmg_to_Cmmol)
-      call self%get_parameter(self%MINchl2nCocco, 'MINchl2nCocco', 'mgChl/mmolN',               'minimum Chl to N ratio Cocco', default=0.50_rk,   scale_factor=Cmmol_to_Nmmol*Cmg_to_Cmmol)
-      call self%get_parameter(self%MAXchl2nCocco, 'MAXchl2nCocco', 'mgChl/mmolN',               'maximum Chl to N ratio Cocco', default=3.83_rk,   scale_factor=Cmmol_to_Nmmol*Cmg_to_Cmmol)
-      call self%get_parameter(self%alfaPs,        'alfaPs',        'mmolN m2/(mgChl day W)**-1','initial slope P-I curve Ps',   default=0.0393_rk, scale_factor=Nmmol_to_Cmmol*Cmmol_to_Cmg/sedy0)
-      call self%get_parameter(self%alfaPl,        'alfaPl',        'mmolN m2/(mgChl day W)**-1','initial slope P-I curve Pl',   default=0.0531_rk, scale_factor=Nmmol_to_Cmmol*Cmmol_to_Cmg/sedy0)
-      call self%get_parameter(self%alfaBG,        'alfaBG',        'mmolN m2/(mgChl day W)**-1','initial slope P-I curve BG',   default=0.0393_rk, scale_factor=Nmmol_to_Cmmol*Cmmol_to_Cmg/sedy0)
-      call self%get_parameter(self%alfaCocco,     'alfaCocco',     'mmolN m2/(mgChl day W)**-1','initial slope P-I curve Cocco',default=0.0393_rk, scale_factor=Nmmol_to_Cmmol*Cmmol_to_Cmg/sedy0)
+      ! Chlorophyll-a & P-I curve parameters (C-based; YAML uses C:Chl, inverted once here to Chl:C)
+      call self%get_parameter(min_c2chl, 'MINc2chlPs',    'mgC/mgChl', 'minimum C to Chl ratio Ps',    default=20.77_rk)
+      call self%get_parameter(max_c2chl, 'MAXc2chlPs',    'mgC/mgChl', 'maximum C to Chl ratio Ps',    default=159.13_rk)
+      self%MAXchl2cPs = 1.0_rk / min_c2chl
+      self%MINchl2cPs = 1.0_rk / max_c2chl
+
+      call self%get_parameter(min_c2chl, 'MINc2chlPl',    'mgC/mgChl', 'minimum C to Chl ratio Pl',    default=27.06_rk)
+      call self%get_parameter(max_c2chl, 'MAXc2chlPl',    'mgC/mgChl', 'maximum C to Chl ratio Pl',    default=159.13_rk)
+      self%MAXchl2cPl = 1.0_rk / min_c2chl
+      self%MINchl2cPl = 1.0_rk / max_c2chl
+
+      call self%get_parameter(min_c2chl, 'MINc2chlBG',    'mgC/mgChl', 'minimum C to Chl ratio BG',    default=20.77_rk)
+      call self%get_parameter(max_c2chl, 'MAXc2chlBG',    'mgC/mgChl', 'maximum C to Chl ratio BG',    default=159.13_rk)
+      self%MAXchl2cBG = 1.0_rk / min_c2chl
+      self%MINchl2cBG = 1.0_rk / max_c2chl
+
+      call self%get_parameter(min_c2chl, 'MINc2chlCocco', 'mgC/mgChl', 'minimum C to Chl ratio Cocco', default=20.77_rk)
+      call self%get_parameter(max_c2chl, 'MAXc2chlCocco', 'mgC/mgChl', 'maximum C to Chl ratio Cocco', default=159.13_rk)
+      self%MAXchl2cCocco = 1.0_rk / min_c2chl
+      self%MINchl2cCocco = 1.0_rk / max_c2chl
+
+      call self%get_parameter(self%alfaPs,    'alfaPs',    'mgC m2/(mgChl day W)**-1', 'initial slope P-I curve Ps',    default=3.126953625_rk, scale_factor=1.0_rk/sedy0)
+      call self%get_parameter(self%alfaPl,    'alfaPl',    'mgC m2/(mgChl day W)**-1', 'initial slope P-I curve Pl',    default=4.224967875_rk, scale_factor=1.0_rk/sedy0)
+      call self%get_parameter(self%alfaBG,    'alfaBG',    'mgC m2/(mgChl day W)**-1', 'initial slope P-I curve BG',    default=3.126953625_rk, scale_factor=1.0_rk/sedy0)
+      call self%get_parameter(self%alfaCocco, 'alfaCocco', 'mgC m2/(mgChl day W)**-1', 'initial slope P-I curve Cocco', default=3.126953625_rk, scale_factor=1.0_rk/sedy0)
 
       ! Community sinking & Si uptake threshold parameters
       call self%get_parameter(self%sinkDiaD,   'sinkDiaD',   'm/day',  'Detritus originating from diatom sinking rate',      default=5.0_rk,  scale_factor=1.0_rk/sedy0)
@@ -766,17 +778,17 @@
 
       ! dynamic chlorophyll-a to C ratio (Geider et al., 1997)
       if (self%use_chl) then
-         chl2c_fla = self%MAXchl2nPs * max(0.01, Ps_prod) * self%muPs * fla / (self%alfaPs * par * flachl)
-         chl2c_dia = self%MAXchl2nPl * max(0.01, Pl_prod) * self%muPl * dia / (self%alfaPl * par * diachl)
-         chl2c_fla = min(self%MAXchl2nPs, max(self%MINchl2nPs, chl2c_fla))
-         chl2c_dia = min(self%MAXchl2nPl, max(self%MINchl2nPl, chl2c_dia))
+         chl2c_fla = self%MAXchl2cPs * max(0.01, Ps_prod) * self%muPs * fla / (self%alfaPs * par * flachl)
+         chl2c_dia = self%MAXchl2cPl * max(0.01, Pl_prod) * self%muPl * dia / (self%alfaPl * par * diachl)
+         chl2c_fla = min(self%MAXchl2cPs, max(self%MINchl2cPs, chl2c_fla))
+         chl2c_dia = min(self%MAXchl2cPl, max(self%MINchl2cPl, chl2c_dia))
          if (self%use_cyanos) then
-            chl2c_bg = self%MAXchl2nBG * max(0.01, Bg_prod) * self%muBG * bg / (self%alfaBG * par * bgchl)
-            chl2c_bg = min(self%MAXchl2nBG, max(self%MINchl2nBG, chl2c_bg))
+            chl2c_bg = self%MAXchl2cBG * max(0.01, Bg_prod) * self%muBG * bg / (self%alfaBG * par * bgchl)
+            chl2c_bg = min(self%MAXchl2cBG, max(self%MINchl2cBG, chl2c_bg))
          end if
          if (self%use_coccolithophores) then
-            chl2c_cocco = self%MAXchl2nCocco * max(0.01, Cocco_prod) * self%muCocco * cocco / (self%alfaCocco * par * coccochl)
-            chl2c_cocco = min(self%MAXchl2nCocco, max(self%MINchl2nCocco, chl2c_cocco))
+            chl2c_cocco = self%MAXchl2cCocco * max(0.01, Cocco_prod) * self%muCocco * cocco / (self%alfaCocco * par * coccochl)
+            chl2c_cocco = min(self%MAXchl2cCocco, max(self%MINchl2cCocco, chl2c_cocco))
          end if
       end if
 
