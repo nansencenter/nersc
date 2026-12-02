@@ -64,6 +64,10 @@
    real(rk), parameter :: Nmg_to_Nmmol        = 1._rk/14.007_rk       ! redf(18)
    real(rk), parameter :: Pmg_to_Pmmol        = 1._rk/30.97_rk        ! redf(19)
    real(rk), parameter :: Simg_to_Simmol      = 1._rk/28.09_rk        ! redf(20)
+
+   ! Aggregate total chlorophyll-a variable (short 'Chl' alias for compact host output)
+   type (type_interior_standard_variable), parameter :: chl_aggregate = &
+      type_interior_standard_variable(name='Chl', units='mg/m^3', aggregate_variable=.true.)
 !
 ! !PUBLIC DERIVED TYPES:
    type, extends(type_base_model) :: type_nersc_ecosmo_operational
@@ -82,6 +86,10 @@
       type (type_diagnostic_variable_id)           :: id_parmean_diag
       type (type_diagnostic_variable_id)           :: id_c2chl_fla, id_c2chl_dia, id_c2chl_bg, id_c2chl_cocco
       type (type_diagnostic_variable_id)           :: id_nlim, id_plim, id_slim, id_llim
+      ! extra per-group nutrient and light limitation diagnostics (turn_on_additional_diagnostics_extras)
+      type (type_diagnostic_variable_id)           :: id_nlim_ps, id_nlim_pl, id_plim_ps, id_plim_pl, id_silim_pl
+      type (type_diagnostic_variable_id)           :: id_nutlim_ps, id_nutlim_pl, id_llim_ps, id_llim_pl
+      type (type_diagnostic_variable_id)           :: id_nlim_cocco, id_plim_cocco, id_nutlim_cocco, id_llim_cocco
       type (type_horizontal_diagnostic_variable_id) :: id_tbsout
       ! community sinking identifiers
       type (type_state_variable_id)                :: id_dsnk    ! variable that advects detritus sinking speeds
@@ -153,7 +161,8 @@
       logical :: use_community_sinking          ! activates community composition dependent sinking rates (via dsnk tracer)
       logical :: use_column_sinking             ! activates biomass-weighted downward column sinking (no dsnk tracer)
       logical :: use_chl_in_PI_curve            ! activates chl-dependent light limitation
-      logical :: turn_on_additional_diagnostics ! activates additional diagnostics for model debugging
+      logical :: turn_on_additional_diagnostics        ! activates additional diagnostics for model debugging
+      logical :: turn_on_additional_diagnostics_extras ! activates extra per-group limitation diagnostics inside additional diagnostics
       logical :: use_coccolithophores           ! activates coccolithophores
       logical :: couple_ice                     ! activates ice-algae
       logical :: use_niva_ersem_oxygen_exchange ! activates NIVA ERSEM surface oxygen exchange
@@ -216,7 +225,8 @@
          call self%fatal_error('initialize', 'use_community_sinking and use_column_sinking are mutually exclusive')
       end if
       call self%get_parameter(self%use_chl_in_PI_curve,            'use_chl_in_PI_curve',            '', 'activated chl dependent light limitation',         default=.false.)
-      call self%get_parameter(self%turn_on_additional_diagnostics, 'turn_on_additional_diagnostics', '', 'activates additional diagnostics for debugging',   default=.false.)
+      call self%get_parameter(self%turn_on_additional_diagnostics,        'turn_on_additional_diagnostics',        '', 'activates additional diagnostics for debugging',              default=.false.)
+      call self%get_parameter(self%turn_on_additional_diagnostics_extras, 'turn_on_additional_diagnostics_extras', '', 'activates extra per-group limitation diagnostics',            default=.false.)
       call self%get_parameter(self%use_coccolithophores,           'use_coccolithophores',           '', 'switch coccolithophores',                          default=.false.)
       call self%get_parameter(self%use_niva_ersem_oxygen_exchange, 'use_niva_ersem_oxygen_exchange', '', 'switch NIVA ERSEM surface oxygen exchange',        default=.false.)
 
@@ -398,9 +408,9 @@
          if (self%use_chl) then
             call self%register_state_variable(self%id_bgchl, 'bgchl', 'mgChl/m3', 'cyanobacteria chl-a', minimum=1.0e-14_rk/20., vertical_movement=-self%sinkBG, &
                                               initial_value=1e-4_rk*Nmmol_to_Cmmol*Cmmol_to_Cmg/27.)
-            call self%add_to_aggregate_variable(total_chlorophyll, self%id_bgchl)
+            call self%add_to_aggregate_variable(chl_aggregate, self%id_bgchl)
          else
-            call self%add_to_aggregate_variable(total_chlorophyll, self%id_bg, scale_factor=1.0_rk/60.0_rk)
+            call self%add_to_aggregate_variable(chl_aggregate, self%id_bg, scale_factor=1.0_rk/60.0_rk)
          end if
       end if
 
@@ -410,9 +420,9 @@
          if (self%use_chl) then
             call self%register_state_variable(self%id_coccochl, 'cclchl', 'mgChl/m3', 'coccolithophores chl-a', minimum=1.0e-14_rk/20., vertical_movement=-self%sinkCocco, &
                                               initial_value=1e-4_rk*Nmmol_to_Cmmol*Cmmol_to_Cmg/27.)
-            call self%add_to_aggregate_variable(total_chlorophyll, self%id_coccochl)
+            call self%add_to_aggregate_variable(chl_aggregate, self%id_coccochl)
          else
-            call self%add_to_aggregate_variable(total_chlorophyll, self%id_cocco, scale_factor=1.0_rk/60.0_rk)
+            call self%add_to_aggregate_variable(chl_aggregate, self%id_cocco, scale_factor=1.0_rk/60.0_rk)
          end if
          call self%register_state_variable(self%id_caco3, 'caco3', 'mgC/m3', 'calcite',          minimum=1.0e-14_rk, initial_value=1e-3_rk,              maximum=1000.0_rk)
          call self%register_state_variable(self%id_sed4,  'sed4',  'mgC/m2', 'sediment calcite', minimum=0.0_rk,     initial_value=1e-2_rk*Cmmol_to_Cmg, maximum=10000.0_rk)
@@ -423,11 +433,11 @@
                                            initial_value=1e-4_rk*Nmmol_to_Cmmol*Cmmol_to_Cmg/27.)
          call self%register_state_variable(self%id_flachl, 'flachl', 'mgChl/m3', 'small phytoplankton chl-a', minimum=1.0e-7_rk/20., vertical_movement=0.0_rk,        &
                                            initial_value=1e-4_rk*Nmmol_to_Cmmol*Cmmol_to_Cmg/20.)
-         call self%add_to_aggregate_variable(total_chlorophyll, self%id_diachl)
-         call self%add_to_aggregate_variable(total_chlorophyll, self%id_flachl)
+         call self%add_to_aggregate_variable(chl_aggregate, self%id_diachl)
+         call self%add_to_aggregate_variable(chl_aggregate, self%id_flachl)
       else
-         call self%add_to_aggregate_variable(total_chlorophyll, self%id_dia, scale_factor=1.0_rk/60.0_rk)
-         call self%add_to_aggregate_variable(total_chlorophyll, self%id_fla, scale_factor=1.0_rk/60.0_rk)
+         call self%add_to_aggregate_variable(chl_aggregate, self%id_dia, scale_factor=1.0_rk/60.0_rk)
+         call self%add_to_aggregate_variable(chl_aggregate, self%id_fla, scale_factor=1.0_rk/60.0_rk)
       end if
 
       call self%register_state_variable(self%id_microzoo, 'microzoo', 'mgC/m3', 'microzooplankton', minimum=1.0e-7_rk,  vertical_movement=0.0_rk, &
@@ -506,6 +516,36 @@
             if (self%use_coccolithophores) then
                call self%register_diagnostic_variable(self%id_c2chl_cocco, 'c2chl_cocco', 'mgC/mgCHL', &
                   'daily-mean C to CHL ratio for coccolithophores', output=output_time_step_averaged)
+            end if
+         end if
+         if (self%turn_on_additional_diagnostics_extras) then
+            call self%register_diagnostic_variable(self%id_nlim_ps,   'NlimPs',   '-', &
+               'N-limitation of small phytoplankton production',          output=output_time_step_averaged)
+            call self%register_diagnostic_variable(self%id_nlim_pl,   'NlimPl',   '-', &
+               'N-limitation of large phytoplankton production',          output=output_time_step_averaged)
+            call self%register_diagnostic_variable(self%id_plim_ps,   'PlimPs',   '-', &
+               'P-limitation of small phytoplankton production',          output=output_time_step_averaged)
+            call self%register_diagnostic_variable(self%id_plim_pl,   'PlimPl',   '-', &
+               'P-limitation of large phytoplankton production',          output=output_time_step_averaged)
+            call self%register_diagnostic_variable(self%id_silim_pl,  'SilimPl',  '-', &
+               'Si-limitation of large phytoplankton production',         output=output_time_step_averaged)
+            call self%register_diagnostic_variable(self%id_nutlim_ps, 'NutlimPs', '-', &
+               'nutrient limitation of small phytoplankton production',   output=output_time_step_averaged)
+            call self%register_diagnostic_variable(self%id_nutlim_pl, 'NutlimPl', '-', &
+               'nutrient limitation of large phytoplankton production',   output=output_time_step_averaged)
+            call self%register_diagnostic_variable(self%id_llim_ps,   'LlimPs',   '-', &
+               'light limitation of small phytoplankton production',      output=output_time_step_averaged)
+            call self%register_diagnostic_variable(self%id_llim_pl,   'LlimPl',   '-', &
+               'light limitation of large phytoplankton production',      output=output_time_step_averaged)
+            if (self%use_coccolithophores) then
+               call self%register_diagnostic_variable(self%id_nlim_cocco,   'NlimCocco',   '-', &
+                  'N-limitation of coccolithophore production',           output=output_time_step_averaged)
+               call self%register_diagnostic_variable(self%id_plim_cocco,   'PlimCocco',   '-', &
+                  'P-limitation of coccolithophore production',           output=output_time_step_averaged)
+               call self%register_diagnostic_variable(self%id_nutlim_cocco, 'NutlimCocco', '-', &
+                  'nutrient limitation of coccolithophore production',    output=output_time_step_averaged)
+               call self%register_diagnostic_variable(self%id_llim_cocco,   'LlimCocco',   '-', &
+                  'light limitation of coccolithophore production',       output=output_time_step_averaged)
             end if
          end if
       end if
@@ -774,11 +814,14 @@
             Cocco_prod  = Tcocco * min(blightCOCCO, up_n_cocco, up_pho_cocco)
          end if
       else
-         blight  = max(tanh(self%aa * par), 0.0_rk)
-         Ps_prod = Ts * min(blight, up_n, up_pho)
-         Pl_prod = Tl * min(blight, up_n, up_pho, up_sil)
+         blight    = max(tanh(self%aa * par), 0.0_rk)
+         blightFLA = blight
+         blightDIA = blight
+         Ps_prod   = Ts * min(blight, up_n, up_pho)
+         Pl_prod   = Tl * min(blight, up_n, up_pho, up_sil)
          if (self%use_coccolithophores) then
-            Cocco_prod = Tcocco * min(max(tanh(self%aaCocco * par), 0.0_rk), up_n_cocco, up_pho_cocco)
+            blightCOCCO = max(tanh(self%aaCocco * par), 0.0_rk)
+            Cocco_prod  = Tcocco * min(blightCOCCO, up_n_cocco, up_pho_cocco)
          end if
       end if
 
@@ -1148,6 +1191,24 @@
             end if
             if (self%use_coccolithophores) then
                _SET_DIAGNOSTIC_(self%id_c2chl_cocco, 1.0_rk/chl2c_cocco)
+            end if
+         end if
+
+         if (self%turn_on_additional_diagnostics_extras) then
+            _SET_DIAGNOSTIC_(self%id_nlim_ps,   up_n)
+            _SET_DIAGNOSTIC_(self%id_nlim_pl,   up_n)
+            _SET_DIAGNOSTIC_(self%id_plim_ps,   up_pho)
+            _SET_DIAGNOSTIC_(self%id_plim_pl,   up_pho)
+            _SET_DIAGNOSTIC_(self%id_silim_pl,  up_sil)
+            _SET_DIAGNOSTIC_(self%id_nutlim_ps, min(up_n, up_pho))
+            _SET_DIAGNOSTIC_(self%id_nutlim_pl, min(up_n, up_pho, up_sil))
+            _SET_DIAGNOSTIC_(self%id_llim_ps,   blightFLA)
+            _SET_DIAGNOSTIC_(self%id_llim_pl,   blightDIA)
+            if (self%use_coccolithophores) then
+               _SET_DIAGNOSTIC_(self%id_nlim_cocco,   up_n_cocco)
+               _SET_DIAGNOSTIC_(self%id_plim_cocco,   up_pho_cocco)
+               _SET_DIAGNOSTIC_(self%id_nutlim_cocco, min(up_n_cocco, up_pho_cocco))
+               _SET_DIAGNOSTIC_(self%id_llim_cocco,   blightCOCCO)
             end if
          end if
       end if
