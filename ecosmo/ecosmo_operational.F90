@@ -133,6 +133,7 @@
       real(rk) :: scaleRg
       ! community dependent sinking parameters
       real(rk) :: sinkDiaD, sinkFlaD, sinkMicD, sinkMesD, sinkBgD, sinkCoccoD
+      real(rk) :: cz_sinkDet, z_sink_ref
       ! coccolithophore + caco3 parameters
       real(rk) :: prefZsCocco, prefZlCocco
       real(rk) :: muCocco, mortCocco
@@ -361,6 +362,8 @@
       call self%get_parameter(self%sinkMesD,   'sinkMesD',   'm/day',  'Detritus originating from mesozoo sinking rate',     default=5.0_rk,  scale_factor=1.0_rk/sedy0)
       call self%get_parameter(self%sinkBgD,    'sinkBgD',    'm/day',  'Detritus originating from cyanob. sinking rate',     default=5.0_rk,  scale_factor=1.0_rk/sedy0)
       call self%get_parameter(self%sinkCoccoD, 'sinkCoccoD', 'm/day',  'Detritus originating from coccolith. sinking rate',  default=5.0_rk,  scale_factor=1.0_rk/sedy0)
+      call self%get_parameter(self%cz_sinkDet, 'cz_sinkDet', '1/day',  'Detritus sinking rate increase per metre below z_sink_ref', default=0.005_rk, scale_factor=1.0_rk/sedy0)
+      call self%get_parameter(self%z_sink_ref, 'z_sink_ref', 'm',      'Reference depth below which linear sinking increase applies', default=200.0_rk)
       call self%get_parameter(self%SiUptLim,   'SiUptLim',   'mgC/m3', 'Stop Si uptake below this concentration',            default=80.0_rk)
 
       ! 2025 additions from EU NECCTON project WP5
@@ -1164,19 +1167,31 @@
       _DECLARE_ARGUMENTS_DO_COLUMN_
 !
 ! !LOCAL VARIABLES:
-      real(rk) :: dz, temp, frem, decay
+      real(rk) :: dz, z_top, z_mid, temp, frem, decay
       real(rk) :: dia, fla, cocco, bg, microzoo, mesozoo
-      real(rk) :: S_det, S_snk, F_det, F_snk, w_det
+      real(rk) :: S_det, S_snk, F_det, F_snk, w_comm, w_det, maxspd
 !EOP
 !-----------------------------------------------------------------------
 !BOC
+      ! Only active when use_column_sinking = .true. (replaces prognostic dsnk tracer)
       if (.not. self%use_column_sinking) return
 
+      ! Upper cap on sinking speed: fastest prescribed PFT-specific detritus rate
+      ! (consistent with use_community_sinking; deep selective preservation approaches
+      ! the fastest constituent class rather than accelerating without bound).
+      maxspd = max(self%sinkFlaD, self%sinkDiaD, self%sinkMicD, self%sinkMesD)
+      if (self%use_coccolithophores)                   maxspd = max(maxspd, self%sinkCoccoD)
+      if (self%use_cyanos .and. self%sinkBgD > 0.0_rk) maxspd = max(maxspd, self%sinkBgD)
+
+      ! Initialize top-of-column depth [m], virtual downward fluxes (F_det, F_snk),
+      ! and fallback sinking speed [m/s] before sweeping downward through the water column.
+      z_top = 0.0_rk
       F_det = 0.0_rk
       F_snk = 0.0_rk
       w_det = self%sinkDet
 
       _DOWNWARD_LOOP_BEGIN_
+         ! Read layer thickness [m], temperature [degC], and living PFT standing stocks [mgC/m3]
          _GET_(self%id_thickness, dz)
          _GET_(self%id_temp,      temp)
          _GET_(self%id_dia,       dia)
@@ -1194,34 +1209,58 @@
             bg = 0.0_rk
          end if
 
+         ! Layer-centre depth [m] accumulated from surface (host-independent positive depth)
+         z_mid = z_top + 0.5_rk * dz
+         z_top = z_top + dz
+
+         ! Pelagic detritus remineralisation rate [s-1] (same T-dependence as subroutine do)
          frem  = self%reminD * (1._rk + 20._rk * (temp**2 / (13._rk**2 + temp**2)))
+         ! Exponential attenuation of incoming virtual flux across this layer (length scale w/frem)
          decay = exp(-frem * dz / max(w_det, 1.0e-10_rk))
 
-         ! Steady-state vertical integration of flux-weighted sinking speed
-         ! (standing-stock biomass proxy; exact 2-moment analogue of dsnk/det)
-         S_det = max(dia, 0.0_rk) + max(fla, 0.0_rk) + max(microzoo, 0.0_rk) + max(mesozoo, 0.0_rk)
-         S_snk = max(dia, 0.0_rk)      * self%sinkDiaD &
-               + max(fla, 0.0_rk)      * self%sinkFlaD &
-               + max(microzoo, 0.0_rk) * self%sinkMicD &
-               + max(mesozoo, 0.0_rk)  * self%sinkMesD
+         ! Apply the same extinction-protection biomass thresholds as subroutine do
+         ! (0.5 mgC/m3 for phytoplankton, 0.05 mgC/m3 for zooplankton) so inert
+         ! deep/winter survival-floor biomass does not pollute F_det and F_snk.
+         if (dia      <= 0.5_rk)  dia      = 0.0_rk
+         if (fla      <= 0.5_rk)  fla      = 0.0_rk
+         if (cocco    <= 0.5_rk)  cocco    = 0.0_rk
+         if (bg       <= 0.5_rk)  bg       = 0.0_rk
+         if (microzoo <= 0.05_rk) microzoo = 0.0_rk
+         if (mesozoo  <= 0.05_rk) mesozoo  = 0.0_rk
+
+         ! Local virtual detritus source S_det and speed-weighted source S_snk using
+         ! unweighted active standing stocks (omits grazing/mortality overlap with do)
+         S_det = dia + fla + microzoo + mesozoo
+         S_snk = dia      * self%sinkDiaD &
+               + fla      * self%sinkFlaD &
+               + microzoo * self%sinkMicD &
+               + mesozoo  * self%sinkMesD
          if (self%use_coccolithophores) then
-            S_det = S_det + max(cocco, 0.0_rk)
-            S_snk = S_snk + max(cocco, 0.0_rk) * self%sinkCoccoD
+            S_det = S_det + cocco
+            S_snk = S_snk + cocco * self%sinkCoccoD
          end if
          if (self%use_cyanos .and. self%sinkBgD > 0.0_rk) then
-            S_det = S_det + max(bg, 0.0_rk)
-            S_snk = S_snk + max(bg, 0.0_rk) * self%sinkBgD
+            S_det = S_det + bg
+            S_snk = S_snk + bg * self%sinkBgD
          end if
 
+         ! Integrate attenuated downward fluxes across layer thickness dz
+         ! (steady-state vertical ODE analogue of the prognostic det & dsnk equations)
          F_det = F_det * decay + S_det * dz
          F_snk = F_snk * decay + S_snk * dz
 
+         ! Flux-weighted arithmetic mean sinking speed [m/s] (fallback to sinkDet if F_det ~ 0)
          if (F_det > 1.0e-20_rk) then
-            w_det = F_snk / F_det
+            w_comm = F_snk / F_det
          else
-            w_det = self%sinkDet
+            w_comm = self%sinkDet
          end if
 
+         ! Add linear depth acceleration below z_sink_ref (Aumont et al., 2015; Middelburg, 2019),
+         ! capped at maxspd so abyssal speeds saturate at the fastest prescribed detritus class
+         w_det = min(w_comm + self%cz_sinkDet * max(z_mid - self%z_sink_ref, 0.0_rk), maxspd)
+
+         ! Export w_det [m/s] to get_vertical_movement (via id_wdet_in) and optional snkspd [m/d]
          _SET_DIAGNOSTIC_(self%id_wdet, w_det)
          if (self%turn_on_additional_diagnostics) then
             _SET_DIAGNOSTIC_(self%id_snkspd, w_det * sedy0)
