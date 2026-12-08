@@ -94,8 +94,6 @@
       ! community sinking identifiers
       type (type_state_variable_id)                :: id_dsnk    ! variable that advects detritus sinking speeds
       type (type_diagnostic_variable_id)           :: id_snkspd  ! simulated average sinking speed
-      type (type_diagnostic_variable_id)           :: id_wdet    ! column-integrated detritus sinking speed (m/s)
-      type (type_dependency_id)                    :: id_wdet_in ! read handle for id_wdet in get_vertical_movement
       ! coccolithophores + caco3 identifiers
       type (type_state_variable_id)                :: id_cocco, id_caco3
       type (type_dependency_id)                    :: id_Om_cal
@@ -141,7 +139,6 @@
       real(rk) :: scaleRg
       ! community dependent sinking parameters
       real(rk) :: sinkDiaD, sinkFlaD, sinkMicD, sinkMesD, sinkBgD, sinkCoccoD
-      real(rk) :: cz_sinkDet, z_sink_ref
       ! coccolithophore + caco3 parameters
       real(rk) :: prefZsCocco, prefZlCocco
       real(rk) :: muCocco, mortCocco
@@ -152,6 +149,8 @@
       real(rk) :: incCarbR, calcR, calcDis
       real(rk) :: Rain0, Kcalom, ndissC, fdissC
       real(rk) :: SiUptLim
+      ! optional temperature dependence parameters (use_temp_dependency = .true.)
+      real(rk) :: Tref_Q10, q10Pl, q10Ps, TminCocco, TrefCocco, expCocco, q10Zs, q10Zl
 
       ! ECOSMO module switches
       logical :: use_chl                        ! activates explicit chlorophyll-a variable
@@ -159,20 +158,19 @@
       logical :: couple_co2                     ! activates PML (Blackford, 2004) carbon module
       logical :: not_0d                         ! module to run the model in 0d
       logical :: use_community_sinking          ! activates community composition dependent sinking rates (via dsnk tracer)
-      logical :: use_column_sinking             ! activates biomass-weighted downward column sinking (no dsnk tracer)
       logical :: use_chl_in_PI_curve            ! activates chl-dependent light limitation
       logical :: turn_on_additional_diagnostics        ! activates additional diagnostics for model debugging
       logical :: turn_on_additional_diagnostics_extras ! activates extra per-group limitation diagnostics inside additional diagnostics
       logical :: use_coccolithophores           ! activates coccolithophores
       logical :: couple_ice                     ! activates ice-algae
       logical :: use_niva_ersem_oxygen_exchange ! activates NIVA ERSEM surface oxygen exchange
+      logical :: use_temp_dependency            ! activates Q10 / Fielding (2013) temperature scaling on phyto & zoo rates
 
    contains
 
       ! Model procedures
       procedure :: initialize
       procedure :: do
-      procedure :: do_column
       procedure :: do_surface
       procedure :: do_bottom
       procedure :: get_light_extinction
@@ -220,15 +218,12 @@
       call self%get_parameter(self%use_chl,                        'use_chl',                        '', 'switch chlorophyll/c dynamics',                    default=.true.)
       call self%get_parameter(self%not_0d,                         'not_0d',                         '', 'do not run the model in a 0D box',                 default=.true.)
       call self%get_parameter(self%use_community_sinking,          'use_community_sinking',          '', 'community composition dependent sinking rates',    default=.false.)
-      call self%get_parameter(self%use_column_sinking,             'use_column_sinking',             '', 'column-integrated biomass-weighted sinking',       default=.false.)
-      if (self%use_community_sinking .and. self%use_column_sinking) then
-         call self%fatal_error('initialize', 'use_community_sinking and use_column_sinking are mutually exclusive')
-      end if
       call self%get_parameter(self%use_chl_in_PI_curve,            'use_chl_in_PI_curve',            '', 'activated chl dependent light limitation',         default=.false.)
       call self%get_parameter(self%turn_on_additional_diagnostics,        'turn_on_additional_diagnostics',        '', 'activates additional diagnostics for debugging',              default=.false.)
       call self%get_parameter(self%turn_on_additional_diagnostics_extras, 'turn_on_additional_diagnostics_extras', '', 'activates extra per-group limitation diagnostics',            default=.false.)
       call self%get_parameter(self%use_coccolithophores,           'use_coccolithophores',           '', 'switch coccolithophores',                          default=.false.)
       call self%get_parameter(self%use_niva_ersem_oxygen_exchange, 'use_niva_ersem_oxygen_exchange', '', 'switch NIVA ERSEM surface oxygen exchange',        default=.false.)
+      call self%get_parameter(self%use_temp_dependency,            'use_temp_dependency',            '', 'switch Q10/Fielding temperature scaling on phyto & zoo', default=.false.)
 
       ! General parameters & atmospheric deposition [mgC/m2/s]
       call self%get_parameter(self%zpr, 'zpr', '1/day', 'zpr_long_name_needed',           default=0.001_rk, scale_factor=1.0_rk/sedy0)
@@ -372,8 +367,6 @@
       call self%get_parameter(self%sinkMesD,   'sinkMesD',   'm/day',  'Detritus originating from mesozoo sinking rate',     default=5.0_rk,  scale_factor=1.0_rk/sedy0)
       call self%get_parameter(self%sinkBgD,    'sinkBgD',    'm/day',  'Detritus originating from cyanob. sinking rate',     default=5.0_rk,  scale_factor=1.0_rk/sedy0)
       call self%get_parameter(self%sinkCoccoD, 'sinkCoccoD', 'm/day',  'Detritus originating from coccolith. sinking rate',  default=5.0_rk,  scale_factor=1.0_rk/sedy0)
-      call self%get_parameter(self%cz_sinkDet, 'cz_sinkDet', '1/day',  'Detritus sinking rate increase per metre below z_sink_ref', default=0.005_rk, scale_factor=1.0_rk/sedy0)
-      call self%get_parameter(self%z_sink_ref, 'z_sink_ref', 'm',      'Reference depth below which linear sinking increase applies', default=200.0_rk)
       call self%get_parameter(self%SiUptLim,   'SiUptLim',   'mgC/m3', 'Stop Si uptake below this concentration',            default=80.0_rk)
 
       ! 2025 additions from EU NECCTON project WP5
@@ -383,6 +376,35 @@
       call self%get_parameter(self%qexcr,      'qexcr',      '',      'fraction of GPP released as DOC (excretion) due to activity',            default=0.0_rk)
       call self%get_parameter(self%KsLightDep, 'KsLightDep', 'W m-2', 'PAR half saturation for light dependent mortality',                      default=1.0e-20_rk) ! do not make default=0.0
       call self%get_parameter(self%scaleRg,    'scaleRg',    'the minimum value for RgZl scaling for faster grazing while DVM active',          default=1.0_rk)     ! default is off (full RgZl); smaller Rg means faster feeding
+
+      ! Optional temperature dependence parameters (active when use_temp_dependency = .true.):
+      !   - Tref_Q10 = 5.0 degC anchors Q10 scaling to the Nordic/Labrador spring calibration
+      !     sweet spot so existing mu* and Gr* values require no retuning at 5 degC.
+      !   - Phytoplankton Q10 defaults from high-latitude (>50N) synthesis & s1c validation:
+      !     Diatoms Q10=1.60 (Chen, 2015; Lacour et al., 2016, 2017; Kremer et al., 2017;
+      !       Anderson et al., 2021; Rehder et al., 2024);
+      !     Flagellates Q10=1.75 (Verity et al., 1991; Schoemann et al., 2005; Chen, 2015;
+      !       Kremer et al., 2017; Rehder et al., 2024).
+      !   - Coccolithophores use Fielding (2013) sub-linear power-law with community-mean
+      !     normalization (TminCocco=1.5 degC, TrefCocco=7.7 degC, expCocco=0.815; Fielding,
+      !     2013; Sett et al., 2014; Daniels et al., 2014; Neukermans et al., 2018), avoiding
+      !     Arctic overestimation and unbounded exponential growth into warm waters.
+      !   - Zooplankton Q10 scales grazing, excretion, and mortality together to preserve
+      !     gross growth efficiency and warm-water food-web turnover balance:
+      !     Microzoo Q10=2.00 > phytoplankton (Rose & Caron, 2007; Hansen et al., 1997;
+      !       Franzé & Lavrentyev, 2014; Riisgaard et al., 2014);
+      !     Mesozoo Q10=1.90 (Castellani et al., 2005b; Aumont et al., 2015).
+      call self%get_parameter(self%Tref_Q10,  'Tref_Q10',  'degC', 'reference temperature for Q10 scaling',                       default=5.0_rk)
+      call self%get_parameter(self%q10Pl,     'q10Pl',     '-',    'Q10 temperature coefficient for diatom growth',               default=1.60_rk)
+      call self%get_parameter(self%q10Ps,     'q10Ps',     '-',    'Q10 temperature coefficient for flagellate growth',           default=1.75_rk)
+      call self%get_parameter(self%TminCocco, 'TminCocco', 'degC', 'cold cutoff temperature for coccolithophore growth',          default=1.5_rk)
+      call self%get_parameter(self%TrefCocco, 'TrefCocco', 'degC', 'reference temperature for Fielding coccolithophore scaling',  default=7.7_rk)
+      call self%get_parameter(self%expCocco,  'expCocco',  '-',    'Fielding (2013) power-law exponent for coccolithophores',     default=0.815_rk)
+      call self%get_parameter(self%q10Zs,     'q10Zs',     '-',    'Q10 temperature coefficient for microzooplankton rates',      default=2.00_rk)
+      call self%get_parameter(self%q10Zl,     'q10Zl',     '-',    'Q10 temperature coefficient for mesozooplankton rates',       default=1.90_rk)
+      if (self%use_temp_dependency .and. self%TrefCocco <= self%TminCocco) then
+         call self%fatal_error('initialize', 'TrefCocco must be strictly greater than TminCocco')
+      end if
 
       ! -------------------------------------------------------------------
       ! Register state variables
@@ -475,13 +497,6 @@
       call self%register_diagnostic_variable(self%id_netpp,    'netpp',    'mgC/m**3/s', &
          'net primary production rate',   output=output_time_step_averaged)
 
-      if (self%use_column_sinking) then
-         call self%register_diagnostic_variable(self%id_wdet, 'wdet', 'm/s', &
-            'column-integrated detritus sinking speed', source=source_do_column, output=output_none)
-         call self%register_dependency(self%id_wdet_in, 'wdet_in', 'm/s', 'column-integrated detritus sinking speed')
-         call self%request_coupling(self%id_wdet_in, 'wdet')
-      end if
-
       if (self%turn_on_additional_diagnostics) then
          call self%register_diagnostic_variable(self%id_parmean_diag, 'parmean',  'W/m**2',       &
             'daily-mean photosynthetically active radiation', output=output_time_step_averaged)
@@ -500,9 +515,6 @@
          if (self%use_community_sinking) then
             call self%register_diagnostic_variable(self%id_snkspd, 'snkspd', 'm/d', &
                'daily-mean detritus sinking speed', output=output_time_step_averaged)
-         else if (self%use_column_sinking) then
-            call self%register_diagnostic_variable(self%id_snkspd, 'snkspd', 'm/d', &
-               'daily-mean detritus sinking speed', source=source_do_column, output=output_time_step_averaged)
          end if
          if (self%use_chl) then
             call self%register_diagnostic_variable(self%id_c2chl_fla, 'c2chl_fla', 'mgC/mgCHL', &
@@ -603,10 +615,10 @@
       real(rk) :: no3, nh4, pho, sil, t_sil, oxy, fla, dia
       real(rk) :: flachl, diachl, chl2c_fla, chl2c_dia
       real(rk) :: microzoo, mesozoo, opa, det, detf, dom
-      real(rk) :: temp, salt, par
+      real(rk) :: temp, temp_tdep, salt, par
       real(rk) :: frem, fremDOM, blight
-      real(rk) :: Ts = 1.0_rk
-      real(rk) :: Tl = 1.0_rk
+      real(rk) :: Ts, Tl, Tcocco, etZs, etZl, om_excess
+      real(rk) :: muPs_act, muPl_act, muCocco_act
       real(rk) :: Prod_Dia_Fla, Ps_prod, Pl_prod
       real(rk) :: Fs, Fl, ZlonPs, ZlonPl, ZsonD, ZsonDf, ZlonD, ZlonDf, ZsonPs, ZsonPl, ZlonZs
       real(rk) :: up_no3, up_nh4, up_n, up_pho, up_sil
@@ -661,7 +673,6 @@
       real(rk) :: ZlonCocco, ZsonCocco
       real(rk) :: cocco_loss = 1.0_rk
       real(rk) :: caco3_loss = 1.0_rk
-      real(rk) :: Tcocco = 1.0_rk
       real(rk) :: up_nh4_cocco, up_no3_cocco, up_pho_cocco, up_n_cocco
       real(rk) :: Pcaco3, Rstar, Lstar, Om_cal
 !EOP
@@ -766,6 +777,31 @@
       frem    = self%reminD * (1._rk + 20._rk * (temp**2 / (13._rk**2 + temp**2)))
       fremDOM = 10.0_rk * frem
 
+      ! Optional phytoplankton & zooplankton temperature scaling (use_temp_dependency):
+      !   - Diatoms & flagellates: exponential Q10 anchored at Tref_Q10 (default 5 degC),
+      !     with Q10(alfa) = 1.0 (Lacour et al., 2016, 2017) so mu*_act enters the P-I curve.
+      !   - Coccolithophores: Fielding (2013) sub-linear power-law with cold cutoff TminCocco
+      !     (1.5 degC) and community-mean reference TrefCocco (6.4 degC; Sett et al., 2014).
+      !   - Microzoo & mesozoo: Q10 applied consistently to grazing, excretion, and mortality
+      !     (Rose & Caron, 2007; Chen et al., 2012; Ikeda et al., 2001; Hirst & Bunker, 2003).
+      if (self%use_temp_dependency) then
+         temp_tdep = max(-2.0_rk, min(temp, 30.0_rk))
+         Tl     = self%q10Pl**((temp_tdep - self%Tref_Q10) / 10.0_rk)
+         Ts     = self%q10Ps**((temp_tdep - self%Tref_Q10) / 10.0_rk)
+         Tcocco = (max(0.0_rk, temp_tdep - self%TminCocco) / (self%TrefCocco - self%TminCocco))**self%expCocco
+         etZs   = self%q10Zs**((temp_tdep - self%Tref_Q10) / 10.0_rk)
+         etZl   = self%q10Zl**((temp_tdep - self%Tref_Q10) / 10.0_rk)
+      else
+         Tl     = 1.0_rk
+         Ts     = 1.0_rk
+         Tcocco = 1.0_rk
+         etZs   = 1.0_rk
+         etZl   = 1.0_rk
+      end if
+      muPl_act    = self%muPl    * Tl
+      muPs_act    = self%muPs    * Ts
+      muCocco_act = self%muCocco * Tcocco
+
       ! Cyanobacteria growth is restricted to brackish water (S <= 10) and sufficient daily surface PAR
       if ((salt <= 10.0) .and. (mean_surface_par > self%bg_growth_minimum_daily_rad)) then
          Tbg = 1.0_rk / (1.0_rk + exp(self%TctrlBG * (self%TrefBG - temp)))
@@ -802,26 +838,32 @@
       end if
 
       ! Light limitation and Liebig-minimum growth factors (phi_j):
-      ! use_chl_in_PI_curve = true uses Evans & Parslow (1985) with dynamic Chl:C;
+      ! use_chl_in_PI_curve = true uses Evans & Parslow (1985) with dynamic Chl:C and
+      ! temperature-adjusted mu*_act (Q10(alfa) = 1.0; Lacour et al., 2016, 2017);
       ! otherwise falls back to the classic tanh(aa * PAR) formulation.
       if (self%use_chl_in_PI_curve) then
-         blightFLA = max(((flachl/fla)*self%alfaPs*par) / sqrt(self%muPs**2 + (flachl/fla)**2 * self%alfaPs**2 * (par**2)), 0.0_rk)
-         blightDIA = max(((diachl/dia)*self%alfaPl*par) / sqrt(self%muPl**2 + (diachl/dia)**2 * self%alfaPl**2 * (par**2)), 0.0_rk)
-         Ps_prod   = Ts * min(blightFLA, up_n, up_pho)
-         Pl_prod   = Tl * min(blightDIA, up_n, up_pho, up_sil)
+         blightFLA = max(((flachl/fla)*self%alfaPs*par) / sqrt(muPs_act**2 + (flachl/fla)**2 * self%alfaPs**2 * (par**2)), 0.0_rk)
+         blightDIA = max(((diachl/dia)*self%alfaPl*par) / sqrt(muPl_act**2 + (diachl/dia)**2 * self%alfaPl**2 * (par**2)), 0.0_rk)
+         Ps_prod   = min(blightFLA, up_n, up_pho)
+         Pl_prod   = min(blightDIA, up_n, up_pho, up_sil)
          if (self%use_coccolithophores) then
-            blightCOCCO = max(((coccochl/cocco)*self%alfaCocco*par) / sqrt(self%muCocco**2 + (coccochl/cocco)**2 * self%alfaCocco**2 * (par**2)), 0.0_rk)
-            Cocco_prod  = Tcocco * min(blightCOCCO, up_n_cocco, up_pho_cocco)
+            ! Guard 0/0 when Fielding cold cutoff sets muCocco_act = 0 in dark polar water
+            if (muCocco_act > 1.0e-18_rk .and. par > 0.0_rk) then
+               blightCOCCO = max(((coccochl/cocco)*self%alfaCocco*par) / sqrt(muCocco_act**2 + (coccochl/cocco)**2 * self%alfaCocco**2 * (par**2)), 0.0_rk)
+            else
+               blightCOCCO = 0.0_rk
+            end if
+            Cocco_prod  = min(blightCOCCO, up_n_cocco, up_pho_cocco)
          end if
       else
          blight    = max(tanh(self%aa * par), 0.0_rk)
          blightFLA = blight
          blightDIA = blight
-         Ps_prod   = Ts * min(blight, up_n, up_pho)
-         Pl_prod   = Tl * min(blight, up_n, up_pho, up_sil)
+         Ps_prod   = min(blight, up_n, up_pho)
+         Pl_prod   = min(blight, up_n, up_pho, up_sil)
          if (self%use_coccolithophores) then
             blightCOCCO = max(tanh(self%aaCocco * par), 0.0_rk)
-            Cocco_prod  = Tcocco * min(blightCOCCO, up_n_cocco, up_pho_cocco)
+            Cocco_prod  = min(blightCOCCO, up_n_cocco, up_pho_cocco)
          end if
       end if
 
@@ -830,14 +872,14 @@
       ! -------------------------------------------------------------------
 
       ! primary production and exudation
-      ProdPs       = self%muPs * Ps_prod * fla
-      ProdPl       = self%muPl * Pl_prod * dia
+      ProdPs       = muPs_act * Ps_prod * fla
+      ProdPl       = muPl_act * Pl_prod * dia
       Prod_Dia_Fla = ProdPl + ProdPs
       ExuPs        = ProdPs * exu_fla
       ExuPl        = ProdPl * exu_dia
 
       if (self%use_coccolithophores) then
-         ProdCocco = self%muCocco * Cocco_prod * cocco
+         ProdCocco = muCocco_act * Cocco_prod * cocco
          ExuCocco  = ProdCocco * exu_cocco
       else
          ProdCocco = 0.0_rk
@@ -864,18 +906,32 @@
 
       ! Dynamic chlorophyll-a synthesis ratio (Geider et al., 1997):
       ! allocates more Chl under low light / nutrient-replete conditions, clamped to [MINchl2c, MAXchl2c].
-      ! The 0.01 floor on specific growth prevents division-by-zero / collapse under dark winter conditions.
+      ! The 0.01 floor on specific growth and par > 1e-12 dark guard prevent 0/0 NaNs in polar night
+      ! (including when Fielding cold cutoff sets muCocco_act = 0 at T <= TminCocco).
       if (self%use_chl) then
-         chl2c_fla = self%MAXchl2cPs * max(0.01, Ps_prod) * self%muPs * fla / (self%alfaPs * par * flachl)
-         chl2c_dia = self%MAXchl2cPl * max(0.01, Pl_prod) * self%muPl * dia / (self%alfaPl * par * diachl)
+         if (par > 1.0e-12_rk) then
+            chl2c_fla = self%MAXchl2cPs * max(0.01_rk, Ps_prod) * muPs_act * fla / max(self%alfaPs * par * flachl, 1.0e-20_rk)
+            chl2c_dia = self%MAXchl2cPl * max(0.01_rk, Pl_prod) * muPl_act * dia / max(self%alfaPl * par * diachl, 1.0e-20_rk)
+         else
+            chl2c_fla = self%MAXchl2cPs
+            chl2c_dia = self%MAXchl2cPl
+         end if
          chl2c_fla = min(self%MAXchl2cPs, max(self%MINchl2cPs, chl2c_fla))
          chl2c_dia = min(self%MAXchl2cPl, max(self%MINchl2cPl, chl2c_dia))
          if (self%use_cyanos) then
-            chl2c_bg = self%MAXchl2cBG * max(0.01, Bg_prod) * self%muBG * bg / (self%alfaBG * par * bgchl)
+            if (par > 1.0e-12_rk) then
+               chl2c_bg = self%MAXchl2cBG * max(0.01_rk, Bg_prod) * self%muBG * bg / max(self%alfaBG * par * bgchl, 1.0e-20_rk)
+            else
+               chl2c_bg = self%MAXchl2cBG
+            end if
             chl2c_bg = min(self%MAXchl2cBG, max(self%MINchl2cBG, chl2c_bg))
          end if
          if (self%use_coccolithophores) then
-            chl2c_cocco = self%MAXchl2cCocco * max(0.01, Cocco_prod) * self%muCocco * cocco / (self%alfaCocco * par * coccochl)
+            if (par > 1.0e-12_rk .and. muCocco_act > 1.0e-18_rk) then
+               chl2c_cocco = self%MAXchl2cCocco * max(0.01_rk, Cocco_prod) * muCocco_act * cocco / max(self%alfaCocco * par * coccochl, 1.0e-20_rk)
+            else
+               chl2c_cocco = self%MAXchl2cCocco
+            end if
             chl2c_cocco = min(self%MAXchl2cCocco, max(self%MINchl2cCocco, chl2c_cocco))
          end if
       end if
@@ -898,36 +954,36 @@
          Fl = Fl + self%prefZlCocco * cocco
       end if
 
-      ZsonPs = fla_loss * self%GrZsP * self%prefZsPs * fla**2 / (self%RgZs**2 + Fs**2) * microzoo
-      ZsonPl = dia_loss * self%GrZsP * self%prefZsPl * dia**2 / (self%RgZs**2 + Fs**2) * microzoo
-      ZsonD  =            self%GrZsP * self%prefZsD  * det**2 / (self%RgZs**2 + Fs**2) * microzoo
+      ZsonPs = fla_loss * etZs * self%GrZsP * self%prefZsPs * fla**2 / (self%RgZs**2 + Fs**2) * microzoo
+      ZsonPl = dia_loss * etZs * self%GrZsP * self%prefZsPl * dia**2 / (self%RgZs**2 + Fs**2) * microzoo
+      ZsonD  =            etZs * self%GrZsP * self%prefZsD  * det**2 / (self%RgZs**2 + Fs**2) * microzoo
       if (self%couple_ice) then
-         ZsonDf =         self%GrZsP * self%prefZsD  * detf**2 / (self%RgZs**2 + Fs**2) * microzoo
+         ZsonDf =         etZs * self%GrZsP * self%prefZsD  * detf**2 / (self%RgZs**2 + Fs**2) * microzoo
       else
          ZsonDf = 0.0_rk
       end if
 
-      ZlonPs = fla_loss * self%GrZlP * self%prefZlPs * fla**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
-      ZlonPl = dia_loss * self%GrZlP * self%prefZlPl * dia**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
-      ZlonD  =            self%GrZlP * self%prefZlD  * det**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
+      ZlonPs = fla_loss * etZl * self%GrZlP * self%prefZlPs * fla**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
+      ZlonPl = dia_loss * etZl * self%GrZlP * self%prefZlPl * dia**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
+      ZlonD  =            etZl * self%GrZlP * self%prefZlD  * det**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
       if (self%couple_ice) then
-         ZlonDf =         self%GrZlP * self%prefZlD  * detf**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
+         ZlonDf =         etZl * self%GrZlP * self%prefZlD  * detf**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
       else
          ZlonDf = 0.0_rk
       end if
-      ZlonZs = mic_loss * self%GrZlZ * self%prefZlZs * microzoo**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
+      ZlonZs = mic_loss * etZl * self%GrZlZ * self%prefZlZs * microzoo**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
 
       if (self%use_cyanos) then
-         ZsonBg = bg_loss * self%GrBG * self%prefZsBG * bg**2 / (self%RgZs**2 + Fs**2) * microzoo
-         ZlonBg = bg_loss * self%GrBG * self%prefZlBG * bg**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
+         ZsonBg = bg_loss * etZs * self%GrBG * self%prefZsBG * bg**2 / (self%RgZs**2 + Fs**2) * microzoo
+         ZlonBg = bg_loss * etZl * self%GrBG * self%prefZlBG * bg**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
       else
          ZsonBg = 0.0_rk
          ZlonBg = 0.0_rk
       end if
 
       if (self%use_coccolithophores) then
-         ZsonCocco = cocco_loss * self%GrZsCocco * self%prefZsCocco * cocco**2 / (self%RgZs**2 + Fs**2) * microzoo
-         ZlonCocco = cocco_loss * self%GrZlCocco * self%prefZlCocco * cocco**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
+         ZsonCocco = cocco_loss * etZs * self%GrZsCocco * self%prefZsCocco * cocco**2 / (self%RgZs**2 + Fs**2) * microzoo
+         ZlonCocco = cocco_loss * etZl * self%GrZlCocco * self%prefZlCocco * cocco**2 / ((self%RgZl*scale_Rg)**2 + Fl**2) * mesozoo
       else
          ZsonCocco = 0.0_rk
          ZlonCocco = 0.0_rk
@@ -987,10 +1043,10 @@
          mortCocco = 0.0_rk
       end if
 
-      mortZs  = (self%mZs + highMortZs) * mic_loss * microzoo
-      mortZl  = (self%mZl * max(0.5_rk, light_dep_mort) + highMortZl) * mes_loss * mesozoo
-      excrZs  = self%excZs * mic_loss * microzoo
-      excrZl  = self%excZl * mes_loss * mesozoo
+      mortZs  = etZs * (self%mZs + highMortZs) * mic_loss * microzoo
+      mortZl  = etZl * (self%mZl * max(0.5_rk, light_dep_mort) + highMortZl) * mes_loss * mesozoo
+      excrZs  = etZs * self%excZs * mic_loss * microzoo
+      excrZl  = etZl * self%excZl * mes_loss * mesozoo
       excrmin = excrZs + excrZl
       zprZs   = self%zpr * mic_loss * microzoo
       zprZl   = self%zpr * mes_loss * mesozoo
@@ -1013,7 +1069,8 @@
       ! calcite enters detrital CaCO3 from non-DOM coccolithophore mortality (1-frr) and
       ! undissolved grazed calcite (1-fdissC). Undersaturated dissolution follows Keir (1980).
       if (self%use_coccolithophores) then
-         Rstar     = self%Rain0 * max(0.0_rk, (Om_cal - 1.0_rk) / (Om_cal - 1.0_rk + self%Kcalom))
+         om_excess = max(0.0_rk, Om_cal - 1.0_rk)
+         Rstar     = self%Rain0 * (om_excess / (om_excess + self%Kcalom))
          Rstar     = Rstar * (max(temp, 0.0_rk) / (2.0_rk + max(temp, 0.0_rk)))
          Pcaco3    = Rstar * ((1.0_rk - self%frr) * mortCocco &
                             + (1.0_rk - self%fdissC) * (ZsonCocco + ZlonCocco))
@@ -1074,13 +1131,14 @@
       if (self%use_community_sinking) then
          ! community-dependent sinking rate: dsnk/det is the calculated detritus sinking speed
          ! assumption: unassimilated food uses detritus sinking rates from the prey, not the predator
+         mean_snkspd = dsnk / max(det, 1.0e-10_rk)
          sinkdxxdet = (1.0_rk - self%gammaZsp) * (ZsonPs * self%sinkFlaD + ZsonPl * self%sinkDiaD &
                                                 + ZsonBg * self%sinkBgD  + ZsonCocco * self%sinkCoccoD) &
-                    + (1.0_rk - self%gammaZd)  * ZsonD * dsnk / det &
+                    + (1.0_rk - self%gammaZd)  * ZsonD * mean_snkspd &
                     + (1.0_rk - self%gammaZlp) * (ZlonPs * self%sinkFlaD + ZlonPl * self%sinkDiaD &
                                                 + ZlonBg * self%sinkBgD  + ZlonZs * self%sinkMicD &
                                                 + ZlonCocco * self%sinkCoccoD) &
-                    + (1.0_rk - self%gammaZd)  * ZlonD * dsnk / det &
+                    + (1.0_rk - self%gammaZd)  * ZlonD * mean_snkspd &
                     + mortZs    * self%sinkMicD &
                     + mortZl    * self%sinkMesD &
                     + mortPs    * self%sinkFlaD &
@@ -1088,7 +1146,7 @@
                     + mortBg    * self%sinkBgD &
                     + mortCocco * self%sinkCoccoD
 
-         rhs = (1.0_rk - self%frr) * sinkdxxdet - (ZsonD + ZlonD) * dsnk / det - frem * dsnk
+         rhs = (1.0_rk - self%frr) * sinkdxxdet - (ZsonD + ZlonD) * mean_snkspd - frem * dsnk
          _SET_ODE_(self%id_dsnk, rhs)
       end if
 
@@ -1180,7 +1238,7 @@
          end if
 
          if (self%use_community_sinking) then
-            _SET_DIAGNOSTIC_(self%id_snkspd, dsnk/det*sedy0) ! m d-1
+            _SET_DIAGNOSTIC_(self%id_snkspd, mean_snkspd*sedy0) ! m d-1
          end if
 
          if (self%use_chl) then
@@ -1215,119 +1273,6 @@
 
       _LOOP_END_
    end subroutine do
-!EOC
-
-!-----------------------------------------------------------------------
-!BOP
-!
-! !IROUTINE: Column-integrated detritus sinking speed (no dsnk tracer)
-!
-! !INTERFACE:
-   subroutine do_column(self, _ARGUMENTS_DO_COLUMN_)
-      class (type_nersc_ecosmo_operational), intent(in) :: self
-      _DECLARE_ARGUMENTS_DO_COLUMN_
-!
-! !LOCAL VARIABLES:
-      real(rk) :: dz, z_top, z_mid, temp, frem, decay
-      real(rk) :: dia, fla, cocco, bg, microzoo, mesozoo
-      real(rk) :: S_det, S_snk, F_det, F_snk, w_comm, w_det, maxspd
-!EOP
-!-----------------------------------------------------------------------
-!BOC
-      ! Only active when use_column_sinking = .true. (replaces prognostic dsnk tracer)
-      if (.not. self%use_column_sinking) return
-
-      ! Upper cap on sinking speed: fastest prescribed PFT-specific detritus rate
-      ! (consistent with use_community_sinking; deep selective preservation approaches
-      ! the fastest constituent class rather than accelerating without bound).
-      maxspd = max(self%sinkFlaD, self%sinkDiaD, self%sinkMicD, self%sinkMesD)
-      if (self%use_coccolithophores)                   maxspd = max(maxspd, self%sinkCoccoD)
-      if (self%use_cyanos .and. self%sinkBgD > 0.0_rk) maxspd = max(maxspd, self%sinkBgD)
-
-      ! Initialize top-of-column depth [m], virtual downward fluxes (F_det, F_snk),
-      ! and fallback sinking speed [m/s] before sweeping downward through the water column.
-      z_top = 0.0_rk
-      F_det = 0.0_rk
-      F_snk = 0.0_rk
-      w_det = self%sinkDet
-
-      _DOWNWARD_LOOP_BEGIN_
-         ! Read layer thickness [m], temperature [degC], and living PFT standing stocks [mgC/m3]
-         _GET_(self%id_thickness, dz)
-         _GET_(self%id_temp,      temp)
-         _GET_(self%id_dia,       dia)
-         _GET_(self%id_fla,       fla)
-         _GET_(self%id_microzoo,  microzoo)
-         _GET_(self%id_mesozoo,   mesozoo)
-         if (self%use_coccolithophores) then
-            _GET_(self%id_cocco, cocco)
-         else
-            cocco = 0.0_rk
-         end if
-         if (self%use_cyanos) then
-            _GET_(self%id_bg, bg)
-         else
-            bg = 0.0_rk
-         end if
-
-         ! Layer-centre depth [m] accumulated from surface (host-independent positive depth)
-         z_mid = z_top + 0.5_rk * dz
-         z_top = z_top + dz
-
-         ! Pelagic detritus remineralisation rate [s-1] (same T-dependence as subroutine do)
-         frem  = self%reminD * (1._rk + 20._rk * (temp**2 / (13._rk**2 + temp**2)))
-         ! Exponential attenuation of incoming virtual flux across this layer (length scale w/frem)
-         decay = exp(-frem * dz / max(w_det, 1.0e-10_rk))
-
-         ! Apply the same extinction-protection biomass thresholds as subroutine do
-         ! (0.5 mgC/m3 for phytoplankton, 0.05 mgC/m3 for zooplankton) so inert
-         ! deep/winter survival-floor biomass does not pollute F_det and F_snk.
-         if (dia      <= 0.5_rk)  dia      = 0.0_rk
-         if (fla      <= 0.5_rk)  fla      = 0.0_rk
-         if (cocco    <= 0.5_rk)  cocco    = 0.0_rk
-         if (bg       <= 0.5_rk)  bg       = 0.0_rk
-         if (microzoo <= 0.05_rk) microzoo = 0.0_rk
-         if (mesozoo  <= 0.05_rk) mesozoo  = 0.0_rk
-
-         ! Local virtual detritus source S_det and speed-weighted source S_snk using
-         ! unweighted active standing stocks (omits grazing/mortality overlap with do)
-         S_det = dia + fla + microzoo + mesozoo
-         S_snk = dia      * self%sinkDiaD &
-               + fla      * self%sinkFlaD &
-               + microzoo * self%sinkMicD &
-               + mesozoo  * self%sinkMesD
-         if (self%use_coccolithophores) then
-            S_det = S_det + cocco
-            S_snk = S_snk + cocco * self%sinkCoccoD
-         end if
-         if (self%use_cyanos .and. self%sinkBgD > 0.0_rk) then
-            S_det = S_det + bg
-            S_snk = S_snk + bg * self%sinkBgD
-         end if
-
-         ! Integrate attenuated downward fluxes across layer thickness dz
-         ! (steady-state vertical ODE analogue of the prognostic det & dsnk equations)
-         F_det = F_det * decay + S_det * dz
-         F_snk = F_snk * decay + S_snk * dz
-
-         ! Flux-weighted arithmetic mean sinking speed [m/s] (fallback to sinkDet if F_det ~ 0)
-         if (F_det > 1.0e-20_rk) then
-            w_comm = F_snk / F_det
-         else
-            w_comm = self%sinkDet
-         end if
-
-         ! Add linear depth acceleration below z_sink_ref (Aumont et al., 2015; Middelburg, 2019),
-         ! capped at maxspd so abyssal speeds saturate at the fastest prescribed detritus class
-         w_det = min(w_comm + self%cz_sinkDet * max(z_mid - self%z_sink_ref, 0.0_rk), maxspd)
-
-         ! Export w_det [m/s] to get_vertical_movement (via id_wdet_in) and optional snkspd [m/d]
-         _SET_DIAGNOSTIC_(self%id_wdet, w_det)
-         if (self%turn_on_additional_diagnostics) then
-            _SET_DIAGNOSTIC_(self%id_snkspd, w_det * sedy0)
-         end if
-      _DOWNWARD_LOOP_END_
-   end subroutine do_column
 !EOC
 
 !-----------------------------------------------------------------------
@@ -1370,19 +1315,19 @@
       if (self%use_niva_ersem_oxygen_exchange) then
          _GET_SURFACE_(self%id_wind, wnd)
          ! NIVA ERSEM oxygen exchange
+         T    = max(min(T, 40.0_rk), -2.0_rk)
          S    = max(S,   0.0_rk)
          wnd  = max(wnd, 0.0_rk)
          OSAT = oxygen_saturation_concentration(self, T, S)
 
          ! Schmidt number for O2 following Wanninkhof (2014)
-         T  = max(min(T, 40.0_rk), -2.0_rk)
          sc = 1920.4_rk - 135.6_rk*T + 5.2122_rk*T**2 - 0.10939_rk*T**3 + 0.00093777_rk*T**4
 
          ko2o = 0.251_rk * (wnd**2) * (sc/660._rk)**(-0.5_rk) ! Wanninkhof (2014)
          ko2o = ko2o / 360000._rk                              ! cm/hr -> m/s
 
          ! ice area must be set to 0.0 for ocean by the physics model
-         ko2o   = max(0._rk, (1.0_rk - icearea)) * ko2o
+         ko2o   = max(0.0_rk, min(1.0_rk, 1.0_rk - icearea)) * ko2o
          o2flux = ko2o * (OSAT - oxy)
       else
          ! Daewel & Schrum (2013) oxygen exchange
@@ -1601,7 +1546,7 @@
       _SET_BOTTOM_EXCHANGE_(self%id_det, resusp_sed1 - Rds * det)
 
       if (self%use_community_sinking) then
-         _SET_BOTTOM_EXCHANGE_(self%id_dsnk, resusp_sed1 * dsnk / det - dsnk_sedimentation)
+         _SET_BOTTOM_EXCHANGE_(self%id_dsnk, resusp_sed1 * (dsnk / max(det, 1.0e-10_rk)) - dsnk_sedimentation)
       end if
 
       ! opal & silicate exchanges
@@ -1744,16 +1689,6 @@
          _SET_VERTICAL_MOVEMENT_(self%id_det,  -meanspd)
          _SET_VERTICAL_MOVEMENT_(self%id_dsnk, -meanspd)
          _SET_VERTICAL_MOVEMENT_(self%id_opa,  -self%sinkOPAL)
-         if (self%use_coccolithophores) then
-            _SET_VERTICAL_MOVEMENT_(self%id_caco3, -self%sinkOPAL)
-         end if
-      else if (self%use_column_sinking) then
-         _GET_(self%id_wdet_in, meanspd)
-         if (self%couple_ice) then
-            _SET_VERTICAL_MOVEMENT_(self%id_detf, -self%sinkIdet)
-         end if
-         _SET_VERTICAL_MOVEMENT_(self%id_det, -meanspd)
-         _SET_VERTICAL_MOVEMENT_(self%id_opa, -self%sinkOPAL)
          if (self%use_coccolithophores) then
             _SET_VERTICAL_MOVEMENT_(self%id_caco3, -self%sinkOPAL)
          end if
