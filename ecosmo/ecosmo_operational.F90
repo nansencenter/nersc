@@ -156,7 +156,6 @@
       logical :: use_chl                        ! activates explicit chlorophyll-a variable
       logical :: use_cyanos                     ! activates cyanobacteria, effective for low salinity conditions
       logical :: couple_co2                     ! activates PML (Blackford, 2004) carbon module
-      logical :: not_0d                         ! module to run the model in 0d
       logical :: use_community_sinking          ! activates community composition dependent sinking rates (via dsnk tracer)
       logical :: use_chl_in_PI_curve            ! activates chl-dependent light limitation
       logical :: turn_on_additional_diagnostics        ! activates additional diagnostics for model debugging
@@ -216,12 +215,14 @@
       call self%get_parameter(self%couple_co2,                     'couple_co2',                     '', 'switch coupling to carbonate module',              default=.false.)
       call self%get_parameter(self%couple_ice,                     'couple_ice',                     '', 'switch coupling to ice biogeochemistry module',    default=.false.)
       call self%get_parameter(self%use_chl,                        'use_chl',                        '', 'switch chlorophyll/c dynamics',                    default=.true.)
-      call self%get_parameter(self%not_0d,                         'not_0d',                         '', 'do not run the model in a 0D box',                 default=.true.)
       call self%get_parameter(self%use_community_sinking,          'use_community_sinking',          '', 'community composition dependent sinking rates',    default=.false.)
       call self%get_parameter(self%use_chl_in_PI_curve,            'use_chl_in_PI_curve',            '', 'activated chl dependent light limitation',         default=.false.)
       call self%get_parameter(self%turn_on_additional_diagnostics,        'turn_on_additional_diagnostics',        '', 'activates additional diagnostics for debugging',              default=.false.)
       call self%get_parameter(self%turn_on_additional_diagnostics_extras, 'turn_on_additional_diagnostics_extras', '', 'activates extra per-group limitation diagnostics',            default=.false.)
       call self%get_parameter(self%use_coccolithophores,           'use_coccolithophores',           '', 'switch coccolithophores',                          default=.false.)
+      if (self%use_coccolithophores .and. .not. self%couple_co2) then
+         call self%fatal_error('initialize', 'use_coccolithophores requires couple_co2 = .true. (for Om_cal_target)')
+      end if
       call self%get_parameter(self%use_niva_ersem_oxygen_exchange, 'use_niva_ersem_oxygen_exchange', '', 'switch NIVA ERSEM surface oxygen exchange',        default=.false.)
       call self%get_parameter(self%use_temp_dependency,            'use_temp_dependency',            '', 'switch Q10/Fielding temperature scaling on phyto & zoo', default=.false.)
 
@@ -569,9 +570,7 @@
       call self%register_dependency(self%id_temp,      standard_variables%temperature)
       call self%register_dependency(self%id_salt,      standard_variables%practical_salinity)
       call self%register_dependency(self%id_par,       standard_variables%downwelling_photosynthetic_radiative_flux)
-      if (self%not_0d) then
-         call self%register_dependency(self%id_tbs,    standard_variables%bottom_stress)
-      end if
+      call self%register_dependency(self%id_tbs,       standard_variables%bottom_stress)
       call self%register_dependency(self%id_sfpar,     standard_variables%surface_downwelling_photosynthetic_radiative_flux)
       ! temporal mean of light over the last 24 hours
       call self%register_dependency(self%id_parmean,   temporal_mean(self%id_par,   period=86400._rk, resolution=3600._rk))
@@ -638,7 +637,6 @@
       real(rk) :: dia_loss = 1.0_rk
       real(rk) :: mic_loss = 1.0_rk
       real(rk) :: mes_loss = 1.0_rk
-      real(rk) :: tbs
       real(rk) :: rhs_oxy, rhs_amm, rhs_nit
 
       ! 2024 additions
@@ -733,7 +731,6 @@
       _GET_(self%id_oxy, oxy)
       _GET_(self%id_parmean, mean_par)
       _GET_HORIZONTAL_(self%id_meansfpar, mean_surface_par)
-      _GET_HORIZONTAL_(self%id_tbs,       tbs)
       _GET_SURFACE_(self%id_lat,          latitude) ! degN
       _GET_GLOBAL_(self%id_yearday,       yearday)  ! decimal day of the year
 
@@ -855,10 +852,18 @@
             end if
             Cocco_prod  = min(blightCOCCO, up_n_cocco, up_pho_cocco)
          end if
+         if (self%use_cyanos) then
+            if (self%muBG > 1.0e-18_rk .and. par > 0.0_rk) then
+               blightCYA = max(((bgchl/bg)*self%alfaBG*par) / sqrt(self%muBG**2 + (bgchl/bg)**2 * self%alfaBG**2 * (par**2)), 0.0_rk)
+            else
+               blightCYA = 0.0_rk
+            end if
+         end if
       else
          blight    = max(tanh(self%aa * par), 0.0_rk)
          blightFLA = blight
          blightDIA = blight
+         blightCYA = blight
          Ps_prod   = min(blight, up_n, up_pho)
          Pl_prod   = min(blight, up_n, up_pho, up_sil)
          if (self%use_coccolithophores) then
@@ -887,10 +892,10 @@
       end if
 
       if (self%use_cyanos) then
-         Bg_prod = Tbg * min(blight, up_n, up_pho)
+         Bg_prod = Tbg * min(blightCYA, up_n, up_pho)
          exu_bg  = min(1.0_rk, ((1.0_rk - min(up_n, up_pho)) * self%exulim + self%qexcr)) * bg_loss
          if (mean_par > self%nfixation_minimum_daily_par) then
-            Bg_fix = Tbg * min(blight, up_pho) - Bg_prod
+            Bg_fix = Tbg * min(blightCYA, up_pho) - Bg_prod
          else
             Bg_fix = 0.0_rk
          end if
@@ -1169,15 +1174,18 @@
       ! phosphate
       _SET_ODE_(self%id_pho, -(Prod_Dia_Fla + ProdCocco + ProdBg + ProdNfixBg) + excrmin + remtot)
 
-      ! silicate & opal
-      _SET_ODE_(self%id_sil, -ProdPl + dissO)
+      ! silicate & opal (ExuPl is dissolved organic exudation, not silicified frustules;
+      ! net diatom Si uptake equals net biomass growth ProdPl - ExuPl for exact Si conservation)
+      _SET_ODE_(self%id_sil, -(ProdPl - ExuPl) + dissO)
       _SET_ODE_(self%id_opa, mortPl + ZsonPl + ZlonPl - dissO)
 
       ! Oxygen [mmol O2 m-3 s-1]:
-      ! Photosynthetic O2:N stoichiometry is 6.625 on NH4 and 8.125 on NO3 (+1.5 from NO3 reduction);
+      ! Photosynthetic O2:N stoichiometry is 6.625 on NH4, 8.125 on NO3 (+1.5 from NO3 reduction),
+      ! and 7.375 on N2 fixation (+0.75 from N2 -> NH3 reduction);
       ! nitrification consumes 2 mol O2 per mol NH4 oxidised.
       rhs_oxy = ((6.625_rk*up_nh4 + 8.125_rk*up_no3 + 1.0e-10_rk)/(up_n + 1.0e-10_rk) * (Prod_Dia_Fla + ProdBg) &
                + (6.625_rk*up_nh4_cocco + 8.125_rk*up_no3_cocco + 1.0e-10_rk)/(up_n_cocco + 1.0e-10_rk) * ProdCocco &
+               + 7.375_rk * ProdNfixBg &
                - f_O2pos  * 6.625_rk * excrmin &
                - f_O2resp * 6.625_rk * remtot &
                - 2.0_rk * nitrif) * Cmmol_to_Nmmol * Cmg_to_Cmmol
@@ -1193,7 +1201,7 @@
       ! ALK tracks +NH4 - NO3 transformations, anoxic H2S alkalinity gain (-0.5*rhs_oxy when oxy<=0),
       ! and -2 mol ALK per mol CaCO3 precipitated.
       if (self%couple_co2) then
-         rhs = Cmg_to_Cmmol * (excrmin + remtot - Prod_Dia_Fla - ProdBg - ProdCocco - rhs_caco3)
+         rhs = Cmg_to_Cmmol * (excrmin + remtot - Prod_Dia_Fla - ProdBg - ProdNfixBg - ProdCocco - rhs_caco3)
          _SET_ODE_(self%id_dic, rhs)
 
          rhs = Cmg_to_Cmmol * (rhs_amm - rhs_nit) * Cmmol_to_Nmmol &
@@ -1207,7 +1215,7 @@
       ! -------------------------------------------------------------------
       ! For net primary production, assume 10% of phytoplankton biomass as respiration
       sumgpp   = Prod_Dia_Fla + ProdBg + ProdNfixBg + ProdCocco
-      sumnetpp = Prod_Dia_Fla - 0.1_rk/sedy0 * (dia + fla)
+      sumnetpp = sumgpp - 0.1_rk/sedy0 * (dia + fla)
       if (self%use_cyanos) then
          sumnetpp = sumnetpp - 0.1_rk/sedy0 * bg
       end if
@@ -1339,7 +1347,7 @@
                      + (1.243800d10) * tr**3     &
                      - (8.621949d11) * tr**4     &
                      - S * (0.017674_rk - 10.754_rk*tr + 2140.7_rk*tr**2))
-         o2flux = 1._rk/secs_pr_day * (o2sat - oxy) * (1.0_rk - icearea)
+         o2flux = 1._rk/secs_pr_day * (o2sat - oxy) * max(0.0_rk, min(1.0_rk, 1.0_rk - icearea))
       end if
 
       _SET_SURFACE_EXCHANGE_(self%id_oxy, o2flux)
@@ -1366,14 +1374,14 @@
       real(rk) :: temp, tbs, oxy, no3, det, detf, opa, sed1, sed2, sed3
       real(rk) :: pho, Rds, Rsd, Rsa, Rsdenit, Rsa_p, yt1, yt2
       real(rk) :: rhs, oxy_flux, alk_flux
-      real(rk) :: f_O2pos, f_denit, f_SO4resp, nitrif_rate
+      real(rk) :: f_O2pos, f_denit, f_SO4resp
       ! pre-computed benthic fluxes (mg C m-2 s-1, except oxy_flux in mmol O2 m-2 s-1)
       real(rk) :: resusp_sed1, resusp_sed2, resusp_sed4
       real(rk) :: bur_sed1, bur_sed2, bur_sed4
       real(rk) :: remSED_oxic, remSED_anoxic, remSED_tot
       real(rk) :: nh4_flux, denitSED, dissSED_opa, dissSED_caco3, releaseP
       real(rk) :: thickness
-      real(rk) :: opal_sedimentation, det_sedimentation, caco3_sedimentation, dsnk_sedimentation
+      real(rk) :: opal_sedimentation, det_sedimentation, detf_sedimentation, caco3_sedimentation, dsnk_sedimentation
       real(rk) :: long_time_step_for_assumed_sedimentation_flux = 200.0_rk
       real(rk) :: dsnk
       real(rk) :: caco3, sed4
@@ -1414,14 +1422,11 @@
       ! Redox regime switches, shear stress, and remineralisation rates
       ! (4 benthic pools: sed1=organic C/N, sed2=opal Si, sed3=adsorbed P, sed4=CaCO3)
       ! -------------------------------------------------------------------
-      nitrif_rate = 0.0_rk
       f_O2pos     = 0.0_rk
       f_denit     = 0.0_rk
       f_SO4resp   = 0.0_rk
       if (oxy > 0.0_rk) then
-         ! Benthic nitrification uses a higher O2 half-saturation (0.1 ml O2/L) than pelagic (0.01 ml O2/L)
-         nitrif_rate = 0.1_rk/secs_pr_day * exp(temp*0.11_rk) * oxy/((0.1_rk*O2ml_l_to_O2mmol_m3)+oxy)
-         f_O2pos     = 1.0_rk
+         f_O2pos  = 1.0_rk
       else
          if (no3 > 0.0_rk) then
             f_denit   = 1.0_rk
@@ -1457,17 +1462,22 @@
       ! remineralisation, denitrification, dissolution, P release)
       ! -------------------------------------------------------------------
 
-      ! Sedimentation fluxes with depletion guard (zeroed if flux over 200 s exceeds bottom-cell inventory)
-      if (self%couple_ice) then
-         det_sedimentation = Rds * (det + detf)
-      else
-         det_sedimentation = Rds * det
-      end if
+      ! Sedimentation fluxes with depletion guard (zeroed if flux over 200 s exceeds bottom-cell inventory);
+      ! det and detf are guarded separately and applied symmetrically to sed1 and pelagic exchanges.
+      det_sedimentation = Rds * det
       if (det_sedimentation * long_time_step_for_assumed_sedimentation_flux > det * thickness) det_sedimentation = 0.0_rk
+
+      if (self%couple_ice) then
+         detf_sedimentation = Rds * detf
+         if (detf_sedimentation * long_time_step_for_assumed_sedimentation_flux > detf * thickness) detf_sedimentation = 0.0_rk
+      else
+         detf_sedimentation = 0.0_rk
+      end if
 
       if (self%use_community_sinking) then
          dsnk_sedimentation = Rds * dsnk
-         if (dsnk_sedimentation * long_time_step_for_assumed_sedimentation_flux > dsnk * thickness) dsnk_sedimentation = 0.0_rk
+         if (det_sedimentation == 0.0_rk .or. &
+             dsnk_sedimentation * long_time_step_for_assumed_sedimentation_flux > dsnk * thickness) dsnk_sedimentation = 0.0_rk
       end if
 
       opal_sedimentation = 1.0_rk * Rds * opa
@@ -1503,9 +1513,19 @@
       denitSED      = 5.0_rk * f_denit * remSED_anoxic
       dissSED_opa   = self%reminSEDsi * sed2
 
-      oxy_flux = -(f_O2pos   * 6.625_rk * remSED_oxic &
-                 + f_SO4resp * 6.625_rk * remSED_anoxic &
-                 + 2.0_rk * nitrif_rate * Rsa * sed1) &
+      ! Benthic oxygen exchange [mmol O2 m-2 s-1]:
+      ! Previously the 3rd term was `+ 2.0_rk * nitrif_rate * Rsa * sed1` (inherited from legacy ECOSMO II),
+      ! which had a dimensional error: `Rsa * sed1` is already a flux [mgC m-2 s-1], so multiplying by
+      ! `nitrif_rate` [s-1] (~1e-6 s-1) yielded [mgC m-2 s-2] and made the term effectively zero.
+      ! Under oxic bottom water (oxy > 0), `remSED_oxic = 2*Rsa*sed1` remineralises 2 mol N (13.25 mol C):
+      !   - 1 mol N exits as NH4+ (`nh4_flux = Rsa*sed1`),
+      !   - 1 mol N (`Rsa*sed1`) undergoes coupled benthic nitrification-denitrification:
+      !       NH4+ + 2 O2                     -> NO3- + H2O + 2 H+             (+2.00 mol O2)
+      !       NO3- + 1.25 CH2O + H+           -> 0.5 N2 + 1.25 CO2 + 1.75 H2O  (-1.25 mol O2 saved vs oxic C oxidation)
+      !       Net extra O2 beyond full C oxidation (6.625 * remSED_oxic): 2.00 - 1.25 = +0.75 mol O2 per mol N.
+      ! (Equivalently, direct electron balance: 13.25 mol C -> 13.25 mol O2 plus 1 mol NH3 -> 0.5 N2 = 0.75 mol O2 = 14.00 mol O2.)
+      oxy_flux = -(f_O2pos   * (6.625_rk * remSED_oxic + 0.75_rk * Rsa * sed1) &
+                 + f_SO4resp *  6.625_rk * remSED_anoxic) &
                 * Cmmol_to_Nmmol * Cmg_to_Cmmol
 
       ! Redox-dependent benthic phosphate release (Neumann et al., 2002):
@@ -1523,7 +1543,7 @@
       ! -------------------------------------------------------------------
 
       ! sediment 1: organic detritus and nitrogen pool
-      rhs = det_sedimentation - resusp_sed1 - remSED_tot - bur_sed1
+      rhs = det_sedimentation + detf_sedimentation - resusp_sed1 - remSED_tot - bur_sed1
       _SET_BOTTOM_ODE_(self%id_sed1, rhs)
 
       ! sediment 2: opal (Si) pool
@@ -1541,9 +1561,9 @@
 
       ! detritus & community sinking exchanges
       if (self%couple_ice) then
-         _SET_BOTTOM_EXCHANGE_(self%id_detf, -Rds * detf)
+         _SET_BOTTOM_EXCHANGE_(self%id_detf, -detf_sedimentation)
       end if
-      _SET_BOTTOM_EXCHANGE_(self%id_det, resusp_sed1 - Rds * det)
+      _SET_BOTTOM_EXCHANGE_(self%id_det, resusp_sed1 - det_sedimentation)
 
       if (self%use_community_sinking) then
          _SET_BOTTOM_EXCHANGE_(self%id_dsnk, resusp_sed1 * (dsnk / max(det, 1.0e-10_rk)) - dsnk_sedimentation)
@@ -1668,6 +1688,11 @@
 !BOC
       _LOOP_BEGIN_
 
+      ! Ice-algae fast-sinking detritus always sinks at sinkIdet whenever couple_ice is active
+      if (self%couple_ice) then
+         _SET_VERTICAL_MOVEMENT_(self%id_detf, -self%sinkIdet)
+      end if
+
       ! Community-dependent detritus sinking: recover flux-weighted speed w_avg = dsnk / det
       ! and clamp to [min, max] of constituent detritus sinking rates (opal & CaCO3 sink at sinkOPAL).
       if (self%use_community_sinking) then
@@ -1693,9 +1718,6 @@
             _SET_VERTICAL_MOVEMENT_(self%id_caco3, -self%sinkOPAL)
          end if
       else
-         if (self%couple_ice) then
-            _SET_VERTICAL_MOVEMENT_(self%id_detf, -self%sinkIdet)
-         end if
          _SET_VERTICAL_MOVEMENT_(self%id_det, -self%sinkDet)
          _SET_VERTICAL_MOVEMENT_(self%id_opa, -self%sinkOPAL)
          if (self%use_coccolithophores) then
