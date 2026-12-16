@@ -80,17 +80,17 @@ contains
       class (type_nersc_light), intent(in) :: self
       _DECLARE_ARGUMENTS_DO_COLUMN_
 
-      real(rk) :: swr0, dz, swr, par, z, ext, bioext, ext_sf
+      real(rk) :: swr0, par0, dz, swr, par, z, ext, bioext, ext_sf
 
       _GET_SURFACE_(self%id_swr0,swr0)
-      if(self%couple_ice) then
-      ! Calculate attenuation of surface item (e.g. ice algae)
-        _GET_SURFACE_(self%id_ext_sf,ext_sf)   ! attenuation of surface item (unitless)
-        swr0 = swr0 * (1.0_rk - self%a) * exp(-ext_sf) + swr0 * self%a
-        _SET_SURFACE_DIAGNOSTIC_(self%id_par0,swr0*(1.0_rk - self%a)*exp(-ext_sf)+swr0*self%a)
+      if (self%couple_ice) then
+        ! Attenuate visible (PAR) band by surface item (e.g. ice algae)
+        _GET_SURFACE_(self%id_ext_sf,ext_sf)   ! optical depth of surface item (unitless)
+        par0 = swr0 * (1.0_rk - self%a) * exp(-max(0.0_rk, ext_sf))
       else
-        _SET_SURFACE_DIAGNOSTIC_(self%id_par0,swr0 * (1.0_rk - self%a))
+        par0 = swr0 * (1.0_rk - self%a)
       end if
+      _SET_SURFACE_DIAGNOSTIC_(self%id_par0, par0)
       z = 0.0_rk
       bioext = 0.0_rk
       _DOWNWARD_LOOP_BEGIN_
@@ -102,7 +102,7 @@ contains
          bioext = bioext + ext * dz * 0.5_rk
 
          ! Calculate photosynthetically active radiation (PAR), shortwave radiation, and PAR attenuation.
-         par = swr0 * (1.0_rk - self%a) * exp(-z / self%g2 - bioext)
+         par = par0 * exp(-z / self%g2 - bioext)
          swr = par + swr0 * self%a * exp(-z / self%g1)
 
          ! Move to bottom of layer
