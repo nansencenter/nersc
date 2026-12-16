@@ -98,6 +98,7 @@
       real(rk) :: GrZlZ
       real(rk) :: Rg
       real(rk) :: surv_prop
+      real(rk) :: tstep
       logical  :: couple_ice
       logical  :: turn_on_additional_diagnostics
 
@@ -117,7 +118,6 @@
    real(rk), parameter :: sedy0 = 86400.0_rk
    real(rk), parameter :: eps = 1.0e-6_rk
 
-   real(rk) :: baclin
    !namelist /CORE/dt
 !-----------------------------------------------------------------------
 !   type (type_surface_standard_variable),parameter :: surface_attenuation_coef_of_photosynthetic_radiative_flux = type_surface_standard_variable(name='surface_attenuation_coef_of_photosynthetic_radiative_flux',units='-',aggregate_variable=.true.)
@@ -155,11 +155,10 @@
 
       !open(15,file='/work/gg0877/KST/dbenkort/schism-setups/arctic/run_schism/new_param.nml',delim='apostrophe',status='old')
       !read(15,nml=CORE)
-      !baclin = 600.0_rk ! TP2
-      baclin = 300.0_rk ! TP5
       !close(15)
 !------------------------------------------------------------------------------------
 
+   call self%get_parameter(self%tstep,      'tstep',      's',                      'host integration time step for thin-ice melt clamp (e.g. HYCOM delt1=2*baclin)', default=300.0_rk)
    call self%get_parameter(self%muIA,       'muIA',       '1/day',                  'ice algae maximum growth rate',                  default=0.001_rk, scale_factor=one_pr_day)
    call self%get_parameter(self%TctrlIA,    'TctrlIA',    '1/degC',                 'temperature growth dependency',                  default=0.001_rk)
    call self%get_parameter(self%rM,         'rM',         '1/day',                  'ice algae mortality rate',                       default=0.001_rk, scale_factor=one_pr_day)
@@ -555,7 +554,7 @@
    rhs_IA = Prod - IA_loss !- IA_gr
    rhs_det = IA_loss
  
-   if((Ialg + (rhs_IA*baclin)) < 0.0_rk)then
+   if((Ialg + (rhs_IA*self%tstep)) < 0.0_rk)then
         print*, 'IA < 0', Ialg
         rhs_IA = 0.0_rk
         rhs_det = 0.0_rk
@@ -582,12 +581,12 @@
    _SET_SURFACE_ODE_(self%id_isil, rhs_isil + diff_flux_sil + entrap_sil) 
 
    if(ice_dh < 0.0_rk .AND. icethickness <= 0.005_rk)then
-	melt_no3 = -max(0.0_rk, (Ino3/baclin))
-	melt_nh4 = -max(0.0_rk, (Inh4/baclin)) 
-	melt_sil = -max(0.0_rk, (Isil/baclin)) 
-	melt_pho = -max(0.0_rk, (Ipho/baclin)) 
-	melt_IA  = -max(0.0_rk, (Ialg/baclin))
-	melt_det = -max(0.0_rk, (Idet/baclin))
+	melt_no3 = -max(0.0_rk, (Ino3/self%tstep))
+	melt_nh4 = -max(0.0_rk, (Inh4/self%tstep)) 
+	melt_sil = -max(0.0_rk, (Isil/self%tstep)) 
+	melt_pho = -max(0.0_rk, (Ipho/self%tstep)) 
+	melt_IA  = -max(0.0_rk, (Ialg/self%tstep))
+	melt_det = -max(0.0_rk, (Idet/self%tstep))
    else 
 	melt_no3 = min(0.0_rk, melt_ice) * max(0.0_rk, Ino3)
 	melt_nh4 = min(0.0_rk, melt_ice) * max(0.0_rk, Inh4)
@@ -597,8 +596,8 @@
 	melt_det = min(0.0_rk, melt_ice) * max(0.0_rk, Idet)
    end if 
  
-   if((Ialg + (melt_IA*baclin)) < 0.0_rk)then
-        melt_IA = -Ialg/baclin
+   if((Ialg + (melt_IA*self%tstep)) < 0.0_rk)then
+        melt_IA = -Ialg/self%tstep
         !write(*,*) 'DEBUG4 melt_IA more than Ialg' 
         !write(*,*) 'Ialg=',Ialg 
    endif
@@ -633,7 +632,7 @@
    _SET_SURFACE_EXCHANGE_(self%id_Wpho, ((-diff_flux_pho -entrap_pho -melt_pho) / molP2gC) * iceconc)
    _SET_SURFACE_EXCHANGE_(self%id_Wdia, (-entrap_IA -melt_IA*self%surv_prop) * iceconc)
    _SET_SURFACE_EXCHANGE_(self%id_Wdetf, (-entrap_detf -melt_det -melt_IA*(1.0_rk-self%surv_prop))* iceconc)
-   _SET_SURFACE_EXCHANGE_(self%id_Wdet, (-entrap_det) * iceconc)
+   _SET_SURFACE_EXCHANGE_(self%id_Wdet, (-entrap_dets) * iceconc)
   ! _SET_SURFACE_EXCHANGE_(self%id_Wmicro, self%rGr*WZsonIA*self%gammaZsp*iceconc) !IA_gr * self%prefZs * iceconc)
   ! _SET_SURFACE_EXCHANGE_(self%id_Wmeso, self%rGr*WZlonIA*self%gammaZlp*iceconc) ! IA_gr * self%prefZl * iceconc)
   !the following two terms don't need to scale by iceconc because they are already per grid area,not per ice area
