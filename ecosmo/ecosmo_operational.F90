@@ -1213,7 +1213,13 @@
       ! -------------------------------------------------------------------
       ! Export diagnostic variables
       ! -------------------------------------------------------------------
-      ! For net primary production, assume 10% of phytoplankton biomass as respiration
+      ! Auxiliary diagnostic NPP estimate (does not enter state ODEs; ECOSMO
+      ! has no explicit phytoplankton respiration term and mu* are calibrated
+      ! to net growth rates, so primprod matches DIC uptake / O2 production).
+      ! Note for future consideration: 0.1/sedy0 subtracts 10% d-1 of total
+      ! biomass (unscaled by T and ignoring ExuTot), which is ~3-5x larger
+      ! than typical basal dark respiration (~0.02 d-1) and can strongly
+      ! depress depth-integrated netpp in cold/deep waters.
       sumgpp   = Prod_Dia_Fla + ProdBg + ProdNfixBg + ProdCocco
       sumnetpp = sumgpp - 0.1_rk/sedy0 * (dia + fla)
       if (self%use_cyanos) then
