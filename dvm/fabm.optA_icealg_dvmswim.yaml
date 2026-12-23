@@ -1,0 +1,310 @@
+# =============================================================================
+# ECOSMO-FABM Configuration: fabm.oxy_w14_tdep_s1c_exu_optA_icealg_dvmswim.yaml
+# =============================================================================
+# Verified v4 config from NATa1.00 expt_02.2 (optA + ice algae + velocity-based
+# nersc/dvm_swim: ratioMig=0.35, w_transit=2000 m/d, w_forage=300 m/d, l_ramp=30 m,
+# scaleRg=0.50, upper_boundary=-6.0) driven by HYCOM vertical_movement_scheme = 1.
+# Note: ds (nersc/dvm_swim) works standalone on main; the ECO (optA) and ice_wind
+# blocks in this full example target the modular2026 branch.
+#  prefZsCocco=0.24, prefZsPs=0.51) plus:
+#   - Sea-ice algae (IA: nersc/icealgae_G + ECO.couple_ice + lgt: nersc/light)
+#   - Diel Vertical Migration (migrator, dg, db, dw + ECO.KsLightDep/scaleRg)
+#   - NECCTON DOC exudation/excretion (ECO.exulim: 0.3, ECO.qexcr: 0.05)
+#   - All s1c temperature-dependent physiology, trophic preferences, and clean
+#     empirical parameterizations preserved identically.
+#
+# Host notes:
+#   - HYCOM-CICE: use as-is (mod_hycom_fabm.F90 handles DVM movement directly).
+#                 Requires do_icealgae = .true. in ../hycom_fabm.nml (and
+#                 IA_DRIFT="yes" binary for CICE sea-ice advection of IA_*).
+#   - GOTM (1D):  uncomment the 'dm' (nersc/dvm_move) block below and set
+#                 both dm.tstep and IA.tstep to match the GOTM timestep.
+# =============================================================================
+
+instances:
+  ice_wind:                                 # ice-corrected wind speed for air-sea gas exchange
+    model: nersc/ice_wind
+  lgt:                                      # two-band light model with ice-algae surface shading
+    coupling:
+      surface_attenuation_coef_IA: IA_Iatt  # ice-algae optical depth [-]
+    model: nersc/light
+    parameters:
+      a: 0.58                               # non-visible fraction of shortwave radiation [-]
+      couple_ice: true                      # apply surface ice-algae PAR attenuation
+      g1: 0.35                              # e-folding depth of non-visible shortwave fraction [m]
+      g2: 23.0                              # e-folding depth of visible shortwave fraction [m]
+  CO2:                                      # carbonate chemistry & air-sea CO2 exchange
+    coupling:
+      wind_speed: ice_wind/effective_wind_speed  # ice-corrected effective wind speed [m/s]
+    initialization:
+      TA: 2300.0                            # total alkalinity [mmol/m3]
+      c: 2200.0                             # total dissolved inorganic carbon (DIC) [mmolC/m3]
+    model: ersem/carbonate
+  ECO:                                      # ECOSMO operational marine biogeochemistry (s1c)
+    coupling:
+      Om_cal_target: CO2_Om_cal             # calcite saturation state [-]
+      alk_target: CO2_TA                    # total alkalinity [mmol/m3]
+      dic_target: CO2_c                     # total dissolved inorganic carbon (DIC) [mmolC/m3]
+    initialization:
+      # Note: ECOSMO carries nutrients/opal internally in Redfield C-equivalent units [mgC/m3].
+      ccl: 0.1                              # coccolithophore biomass [mgC/m3]
+      cclchl: 0.005                         # coccolithophore chlorophyll-a [mgChl/m3]
+      det: 0.1                              # particulate organic detritus [mgC/m3]
+      detf: 0.0                             # fast-sinking ice-algae detritus [mgC/m3]
+      dia: 0.1                              # diatom (large phytoplankton) biomass [mgC/m3]
+      diachl: 0.005                         # diatom chlorophyll-a [mgChl/m3]
+      dom: 3.0                              # labile dissolved organic matter [mgC/m3]
+      dsnk: 5.78703e-06                     # detritus sinking-speed advector (det * w_sink) [mgC m/(m3 s)]
+      fla: 0.1                              # flagellate (small phytoplankton) biomass [mgC/m3]
+      flachl: 0.005                         # flagellate chlorophyll-a [mgChl/m3]
+      mesozoo: 0.01                         # mesozooplankton biomass [mgC/m3]
+      microzoo: 0.01                        # microzooplankton biomass [mgC/m3]
+      nh4: 8.0                              # ammonium (Redfield C-equivalent) [mgC/m3]
+      no3: 1200.0                           # nitrate (Redfield C-equivalent) [mgC/m3]
+      opa: 0.1                              # suspended biogenic silica / opal (C-equivalent) [mgC/m3]
+      oxy: 300.0                            # dissolved oxygen [mmolO2/m3]
+      pho: 1200.0                           # phosphate (Redfield C-equivalent) [mgC/m3]
+      sed1: 113.6                           # benthic sediment organic detritus [mgC/m2]
+      sed2: 56.65                           # benthic sediment biogenic silica / opal (C-equivalent) [mgC/m2]
+      sed3: 82.2                            # benthic sediment adsorbed phosphate (C-equivalent) [mgC/m2]
+      sil: 1000.0                           # dissolved silicate (Redfield C-equivalent) [mgC/m3]
+    model: nersc/ecosmo_operational
+    parameters:
+      EXdet: 0.0                            # detritus light self-shading [m2/molC]
+      EXdom: 0.0                            # DOM light self-shading [m2/molC]
+      EXphy: 0.055                          # phytoplankton Chl light self-shading (Case-1 Kd linear tangent, EXdet=EXdom=0) [m2/mgChl] | Obs: Morel (1988); Riley (1956) | Model: Yumruktepe et al. (2022)
+      GrZlCocco: 1.0                        # max grazing rate of mesozooplankton on coccolithophores [1/d] | Obs: Irigoien et al. (1998); Jenkins et al. (2022) | Model: Daewel & Schrum (2013)
+      GrZlP: 0.9                            # max grazing rate of mesozooplankton on phytoplankton [1/d] | Obs: Irigoien et al. (1998); Jenkins et al. (2022) | Model: Daewel & Schrum (2013)
+      GrZlZ: 0.55                           # max grazing rate of mesozooplankton on microzooplankton [1/d] | Obs: Zamora-Terol et al. (2013); Castellani et al. (2005a) | Model: Daewel & Schrum (2013)
+      GrZsCocco: 1.0                        # max grazing rate of microzooplankton on coccolithophores [1/d] | Obs: Hansen et al. (1997); Nejstgaard et al. (1997); Franzé & Lavrentyev (2014)
+      GrZsP: 1.05                           # max grazing rate of microzooplankton on phytoplankton [1/d] | Obs: Hansen et al. (1997); Nejstgaard et al. (1997); Franzé & Lavrentyev (2014)
+      Km2Cocco: 285.0                       # half-saturation for coccolithophore higher mortality [mgC/m3]
+      Km2Pl: 285.0                          # half-saturation for diatom higher mortality [mgC/m3]
+      Km2Ps: 285.0                          # half-saturation for flagellate higher mortality [mgC/m3]
+      Km2Zl: 285.0                          # half-saturation for mesozooplankton higher mortality [mgC/m3]
+      Km2Zs: 285.0                          # half-saturation for microzooplankton higher mortality [mgC/m3]
+      KsLightDep: 0.001                     # PAR half-saturation for DVM light-dependent mesozoo mortality [W/m2]
+      MAXc2chlBG: 300.0                     # maximum C:Chl ratio for cyanobacteria [mgC/mgChl] | Model: Geider et al. (1997); Yumruktepe et al. (2022)
+      MAXc2chlCocco: 300.0                  # maximum C:Chl ratio for coccolithophores [mgC/mgChl] | Model: Geider et al. (1997); Yumruktepe et al. (2022)
+      MAXc2chlPl: 300.0                     # maximum C:Chl ratio for diatoms [mgC/mgChl] | Model: Geider et al. (1997); Yumruktepe et al. (2022)
+      MAXc2chlPs: 300.0                     # maximum C:Chl ratio for flagellates [mgC/mgChl] | Model: Geider et al. (1997); Yumruktepe et al. (2022)
+      MINc2chlBG: 25.0                      # minimum C:Chl ratio for cyanobacteria [mgC/mgChl] | Model: Geider et al. (1997); Yumruktepe et al. (2022)
+      MINc2chlCocco: 35.0                   # minimum C:Chl ratio for coccolithophores (low-light floor) [mgC/mgChl] | Obs: Suggett et al. (2007); van Bleijswijk et al. (1994) | Model: Geider et al. (1997); Yumruktepe et al. (2022)
+      MINc2chlPl: 25.0                      # minimum C:Chl ratio for diatoms [mgC/mgChl] | Obs: Hegseth (1989); Gilstad & Sakshaug (1990); Lacour et al. (2016) | Model: Geider et al. (1997)
+      MINc2chlPs: 25.0                      # minimum C:Chl ratio for flagellates [mgC/mgChl] | Obs: Verity et al. (1991) | Model: Geider et al. (1997); Yumruktepe et al. (2022)
+      RelSEDp1: 0.15                        # oxic sediment P retention fraction [-] | Model: Daewel & Schrum (2013)
+      RelSEDp2: 0.1                         # normalized O2 half-saturation for sediment P retention [-] | Model: Daewel & Schrum (2013)
+      RgZl: 0.43                            # mesozooplankton grazing half-saturation [mmolN/m3] | Obs: Hansen et al. (1990); Båmstedt et al. (1999); Anderson et al. (2022)
+      RgZs: 0.55                            # microzooplankton grazing half-saturation [mmolN/m3] | Obs: Hansen et al. (1997); Rose & Caron (2007)
+      TctrlDenit: 0.15                      # temperature sensitivity for denitrification [1/degC] | Model: Daewel & Schrum (2013)
+      TminCocco: 1.5                        # cold cutoff temperature for coccolithophore growth [degC] | Obs: Fielding (2013); Neukermans et al. (2018)
+      TrefCocco: 7.7                        # reference temperature for coccolithophore growth [degC] | Obs: Fielding (2013); Sett et al. (2014); Daniels et al. (2014)
+      Tref_Q10: 5.0                         # reference temperature for Q10 scaling [degC] | Obs: Lacour et al. (2017); Rehder et al. (2024)
+      alfaBG: 3.0                           # initial P-I slope for cyanobacteria [mgC m2/(mgChl d W)] | Model: Evans & Parslow (1985); Yumruktepe et al. (2022)
+      alfaCocco: 1.8                        # initial P-I slope for coccolithophores (alpha^B=0.0164) [mgC m2/(mgChl d W)] | Obs: Paasche (2002); Suggett et al. (2007); Zondervan (2007) | Model: Evans & Parslow (1985); Yumruktepe et al. (2022)
+      alfaPl: 4.7                           # initial P-I slope for diatoms [mgC m2/(mgChl d W)] | Obs: Lacour et al. (2016); Lacour et al. (2017) | Model: Evans & Parslow (1985); Yumruktepe et al. (2022)
+      alfaPs: 3.0                           # initial P-I slope for flagellates [mgC m2/(mgChl d W)] | Obs: Schoemann et al. (2005) | Model: Evans & Parslow (1985); Yumruktepe et al. (2022)
+      bg_growth_minimum_daily_rad: 120.0    # minimum daily surface PAR for cyanobacteria growth [W/m2] | Model: Daewel & Schrum (2013)
+      burialRt: 5.0e-05                     # sediment burial rate [1/d] | Model: Daewel & Schrum (2013)
+      couple_co2: true                      # switch coupling to carbonate module
+      couple_ice: true                      # switch coupling to ice biogeochemistry module
+      excZl: 0.08                           # mesozooplankton excretion rate [1/d] | Obs: Castellani et al. (2005b); Mayor et al. (2022) | Model: Daewel & Schrum (2013)
+      excZs: 0.08                           # microzooplankton excretion rate [1/d] | Obs: Ikeda (2017) | Model: Daewel & Schrum (2013)
+      expCocco: 0.815                       # power-law exponent for coccolithophore growth [-] | Obs: Fielding (2013)
+      exulim: 0.3                           # NECCTON fraction of GPP released as DOC due to nutrient limitation [-] | Obs: Baines & Pace (1991); López-Sandoval et al. (2013); Thornton (2014)
+      qexcr: 0.05                           # NECCTON fraction of GPP released as DOC due to basal activity [-] | Obs: Baines & Pace (1991); López-Sandoval et al. (2013); Thornton (2014)
+      frr: 0.4                              # fraction of detritus remineralized to DOM [-] | Model: Daewel & Schrum (2013)
+      gammaZd: 0.3                          # zooplankton assimilation efficiency on detritus [-] | Model: Daewel & Schrum (2013)
+      gammaZlp: 0.75                        # mesozooplankton assimilation efficiency on plankton [-] | Obs: Almeda et al. (2011); Straile (1997) | Model: Daewel & Schrum (2013)
+      gammaZsp: 0.75                        # microzooplankton assimilation efficiency on plankton [-] | Obs: Straile (1997) | Model: Daewel & Schrum (2013)
+      m2Pl: 0.3                             # diatom higher mortality rate [1/d]
+      m2Ps: 0.3                             # flagellate higher mortality rate [1/d]
+      m2Zl: 0.08                            # mesozooplankton higher mortality rate [1/d] | Obs: Arnkværn et al. (2005); Thor et al. (2008) | Model: Aumont et al. (2015)
+      m2Zs: 0.08                            # microzooplankton higher mortality rate [1/d] | Model: Aumont et al. (2015)
+      mPl: 0.04                             # diatom linear mortality rate [1/d] | Obs: Gilstad & Sakshaug (1990) | Model: Daewel & Schrum (2013)
+      mPs: 0.04                             # flagellate linear mortality rate [1/d] | Model: Daewel & Schrum (2013)
+      mZl: 0.04                             # mesozooplankton linear mortality rate [1/d] | Obs: Hirst & Kiørboe (2002); Arnkværn et al. (2005) | Model: Daewel & Schrum (2013)
+      mZs: 0.04                             # microzooplankton linear mortality rate [1/d] | Model: Daewel & Schrum (2013)
+      mort2Cocco: 0.3                       # coccolithophore higher mortality rate [1/d]
+      mortCocco: 0.04                       # coccolithophore linear mortality rate [1/d] | Model: Daewel & Schrum (2013)
+      muCocco: 0.4                          # max growth rate for coccolithophores [1/d] | Obs: Fielding (2013); Sett et al. (2014); Daniels et al. (2014); Buitenhuis et al. (2008)
+      muPl: 0.6                             # max growth rate for diatoms [1/d] | Obs: Hegseth (1989); Gilstad & Sakshaug (1990); Lacour et al. (2017); Rehder et al. (2024)
+      muPs: 0.4                             # max growth rate for flagellates [1/d] | Obs: Verity et al. (1991); Schoemann et al. (2005); Lovejoy et al. (2007); Chen (2015)
+      nfixation_minimum_daily_par: 35.0     # minimum daily PAR for N2 fixation [W/m2] | Model: Daewel & Schrum (2013)
+      prefZlBG: 0.0                         # mesozooplankton grazing preference on cyanobacteria [-]
+      prefZlCocco: 0.14                     # mesozooplankton grazing preference on coccolithophores [-] | Obs: Båmstedt et al. (1999)
+      prefZlD: 0.07                         # mesozooplankton grazing preference on detritus [-] | Model: Daewel & Schrum (2013)
+      prefZlPl: 0.54                        # mesozooplankton grazing preference on diatoms [-] | Obs: Hansen et al. (1990); Irigoien et al. (1998)
+      prefZlPs: 0.07                        # mesozooplankton grazing preference on flagellates [-] | Obs: Castellani et al. (2008) | Model: Daewel & Schrum (2013)
+      prefZlZs: 0.16                        # mesozooplankton grazing preference on microzooplankton [-] | Obs: Levinsen et al. (2000); Castellani et al. (2005a); Castellani et al. (2008); Zamora-Terol et al. (2013)
+      prefZsBG: 0.0                         # microzooplankton grazing preference on cyanobacteria [-]
+      prefZsCocco: 0.24                     # microzooplankton grazing preference on coccolithophores [-] | Obs: Harvey et al. (2015); Mayers et al. (2019); Nejstgaard et al. (1997); Olson & Strom (2002)
+      prefZsD: 0.05                         # microzooplankton grazing preference on detritus [-] | Model: Daewel & Schrum (2013)
+      prefZsPl: 0.20                        # microzooplankton grazing preference on diatoms [-] | Obs: Nejstgaard et al. (1997); Stoecker & Lavrentyev (2018)
+      prefZsPs: 0.51                        # microzooplankton grazing preference on flagellates [-] | Obs: Hansen et al. (1997); Nejstgaard et al. (1997); Olson & Strom (2002)
+      psi: 3.0                              # NH4 inhibition of NO3 uptake [m3/mmolN] | Model: Daewel & Schrum (2013)
+      q10Pl: 1.6                            # Q10 temperature coefficient for diatom growth [-] | Obs: Chen (2015); Kremer et al. (2017); Lacour et al. (2017); Anderson et al. (2021)
+      q10Ps: 1.75                           # Q10 temperature coefficient for flagellate growth [-] | Obs: Chen (2015); Kremer et al. (2017); Schoemann et al. (2005); Rehder et al. (2024)
+      q10Zl: 1.9                            # Q10 temperature coefficient for mesozooplankton rates [-] | Obs: Castellani et al. (2005b) | Model: Aumont et al. (2015)
+      q10Zs: 2.0                            # Q10 temperature coefficient for microzooplankton rates [-] | Obs: Rose & Caron (2007); Hansen et al. (1997); Franzé & Lavrentyev (2014); Riisgaard et al. (2014)
+      rNH4: 0.2                             # NH4 half-saturation for diatoms and flagellates [mmolN/m3] | Model: Daewel & Schrum (2013)
+      rNH4cocco: 0.2                        # NH4 half-saturation for coccolithophores [mmolN/m3]
+      rNO3: 0.5                             # NO3 half-saturation for diatoms and flagellates [mmolN/m3] | Model: Daewel & Schrum (2013)
+      rNO3cocco: 1.0                        # NO3 half-saturation for coccolithophores [mmolN/m3]
+      rPO4: 0.05                            # PO4 half-saturation for diatoms and flagellates [mmolP/m3] | Model: Daewel & Schrum (2013)
+      rPO4cocco: 0.012                      # PO4 half-saturation for coccolithophores [mmolP/m3] | Obs: Krumhardt et al. (2017); Paasche (2002); Riegman et al. (2000)
+      rSi: 0.5                              # silicate half-saturation for diatoms [mmolSi/m3] | Model: Daewel & Schrum (2013)
+      regenSi: 0.015                        # biogenic silica (opal) dissolution rate [1/d] | Model: Daewel & Schrum (2013)
+      reminD: 0.003                         # detritus remineralization rate [1/d] | Model: Daewel & Schrum (2013)
+      reminSED: 0.001                       # sediment organic matter remineralization rate [1/d] | Model: Daewel & Schrum (2013)
+      reminSEDsi: 0.0002                    # sediment silicate remineralization rate [1/d] | Model: Daewel & Schrum (2013)
+      resuspRt: 25.0                        # sediment resuspension rate [1/d] | Model: Daewel & Schrum (2013)
+      scaleRg: 0.50                         # intermediate RgZl scaling for midnight-sun DVM (v4 test with ratioMig=0.35)
+      sedimRt: 5.0                          # detritus sedimentation rate to seabed [m/d] | Model: Daewel & Schrum (2013)
+      sinkBgD: 0.0                          # sinking speed of cyanobacteria-derived detritus [m/d]
+      sinkCocco: 1.5                        # live coccolithophore sinking speed [m/d]
+      sinkCoccoD: 5.0                       # sinking speed of coccolithophore-derived detritus [m/d] | Model: Yumruktepe et al. (2022)
+      sinkDet: 5.0                          # baseline detritus sinking speed [m/d] | Model: Daewel & Schrum (2013)
+      sinkDia: 0.0                          # live diatom sinking speed [m/d]
+      sinkDiaD: 5.0                         # sinking speed of diatom-derived detritus [m/d] | Model: Yumruktepe et al. (2022)
+      sinkFlaD: 0.5                         # sinking speed of flagellate-derived detritus [m/d] | Model: Yumruktepe et al. (2022)
+      sinkIdet: 50.0                        # sinking speed of fast-sinking ice-algae detritus [m/d]
+      sinkMesD: 8.0                         # sinking speed of mesozooplankton-derived detritus [m/d] | Model: Yumruktepe et al. (2022)
+      sinkMicD: 1.0                         # sinking speed of microzooplankton-derived detritus [m/d] | Model: Yumruktepe et al. (2022)
+      sinkOPAL: 5.0                         # biogenic silica (opal) sinking speed [m/d] | Model: Daewel & Schrum (2013)
+      surface_deposition_nh4: 0.0           # atmospheric NH4 surface deposition [mmolN/(m2 d)]
+      surface_deposition_no3: 0.0           # atmospheric NO3 surface deposition [mmolN/(m2 d)]
+      surface_deposition_pho: 0.0           # atmospheric PO4 surface deposition [mmolP/(m2 d)]
+      surface_deposition_sil: 0.0           # atmospheric SiO2 surface deposition [mmolSi/(m2 d)]
+      turn_on_additional_diagnostics: true  # switch additional biogeochemical diagnostics
+      turn_on_additional_diagnostics_extras: true  # switch extra per-group limitation diagnostics
+      use_chl: true                         # switch dynamic Chl:C photoacclimation | Model: Geider et al. (1997); Yumruktepe et al. (2022)
+      use_chl_in_PI_curve: true             # switch Chl-dependent P-I light limitation | Model: Evans & Parslow (1985); Yumruktepe et al. (2022)
+      use_coccolithophores: true            # switch coccolithophore functional group
+      use_community_sinking: true           # switch community-composition-dependent detritus sinking | Model: Yumruktepe et al. (2022)
+      use_cyanos: false                     # switch cyanobacteria functional group
+      use_niva_ersem_oxygen_exchange: true  # switch NIVA-ERSEM air-sea O2 gas exchange | Obs: Wanninkhof (2014); Weiss (1970)
+      use_temp_dependency: true             # switch Q10/Fielding temperature scaling on phyto & zoo | Obs: Fielding (2013); Kremer et al. (2017); Rose & Caron (2007) | Model: Aumont et al. (2015)
+  migrator:
+    long_name: migrating_zooplankton
+    model: nersc/dvm_conservative_migrator
+    initialization:
+      c: 1.0
+  dg:
+    coupling:
+      prey1: ECO/dia
+      prey2: ECO/fla
+      prey3: ECO/microzoo
+      prey4: ECO/det
+      prey5: ECO/ccl
+    model: nersc/dvm_get_dependencies
+    parameters:
+      nprey: 5
+  db:
+    coupling:
+      daylength: dg/daylength
+      migrator_food: dg/migrator_food
+      oxygen: ECO/oxy
+    model: nersc/dvm_upper_lower_boundaries_operational
+    parameters:
+      night_threshold: -3.0
+      oxygen_threshold: 62.53
+      upper_boundary: -6.0
+  ds:
+    coupling:
+      migrator_food: dg/migrator_food
+      present: db/migrator_presence
+      target: ECO/mesozoo
+    model: nersc/dvm_swim
+    parameters:
+      ratioMig: 0.35
+      w_transit: 2000.0
+      w_forage: 300.0
+      l_ramp: 30.0
+      par_night_threshold: 1.0
+      use_food_weighting: true
+  IA:
+    coupling:
+      Wno3: ECO_no3
+      Wnh4: ECO_nh4
+      Wpho: ECO_pho
+      Wsil: ECO_sil
+      Wdia: ECO_dia
+      Wfla: ECO_fla
+      Wdetf: ECO_detf
+      Wdet: ECO_det
+      Wmicro: ECO_microzoo
+      Wmeso: ECO_mesozoo
+    model: nersc/icealgae_G
+    initialization:
+      Ino3: 0.0
+      Inh4: 0.0
+      Ipho: 0.0
+      Isil: 0.0
+      Ialg: 0.0
+      Idet: 0.0
+    parameters:
+      couple_ice: true
+      turn_on_additional_diagnostics: true
+      tstep: 1200.0   # HYCOM leapfrog delt1 = 2*baclin (NATa1.00: 2*600 s); for GOTM set to GOTM dt
+      muIA: 0.86
+      TctrlIA: 0.0633
+      rM: 0.05
+      rM2: 0.3
+      rIalg: 400.0
+      rGr: 0.2
+      aaIA: 0.07
+      Pm: 0.28
+      rNO3: 1.6
+      rPO4: 0.24
+      rSi: 3.9
+      rnit: 0.01
+      Rg: 0.50
+      rrem: 0.01
+      vn: 0.2
+      C0: 0.3
+      Catt_ice: 1.2
+      Catt_sno: 5.0
+      ice_alb: 0.7
+      g_ia: 0.00053
+      sno_alb: 0.81
+      diffcoef: 1.0e-08
+      fr: 0.5
+      Zbot: 0.05
+      surv_prop: 0.5
+      dice: 900.0
+      dwater: 1026.0
+      num_melting: 15.0
+      prefZsPs: 0.72
+      prefZsPl: 0.26
+      prefZsD: 0.02
+      prefZlPs: 0.09
+      prefZlPl: 0.75
+      prefZlZs: 0.14
+      prefZlD: 0.02
+      gammaZlp: 0.75
+      gammaZsp: 0.75
+      GrZlP: 0.80
+      GrZsP: 1.00
+      GrZlZ: 0.50
+
+# -----------------------------------------------------------------------------
+# Stage 5 Empirical & Synthesis References (DOIs) | New optA / Exudation Params
+# (See fabm.oxy_w14_tdep_s1c_exu_optA.yaml for the full 55-ref s1c + optA bibliography)
+# -----------------------------------------------------------------------------
+# Baines & Pace (1991)         https://doi.org/10.4319/lo.1991.36.6.1078         | exulim, qexcr
+# Geider et al. (1997)         https://doi.org/10.3354/meps148187                | MINc2chlCocco
+# Harvey et al. (2015)         https://doi.org/10.1093/plankt/fbv081             | prefZsCocco
+# Krumhardt et al. (2017)      https://doi.org/10.1016/j.pocean.2017.10.007      | rPO4cocco
+# López-Sandoval et al. (2013) https://doi.org/10.3354/meps10174                 | exulim, qexcr
+# Mayers et al. (2019)         https://doi.org/10.1016/j.pocean.2018.02.024      | prefZsCocco
+# Morel (1988)                 https://doi.org/10.1029/JC093iC09p10749           | EXphy, g2
+# Nejstgaard et al. (1997)     https://doi.org/10.3354/meps147197                | prefZsCocco, prefZsPs
+# Olson & Strom (2002)         https://doi.org/10.1016/S0967-0645(02)00329-6     | prefZsCocco, prefZsPs
+# Paasche (2002)               https://doi.org/10.2216/i0031-8884-40-6-503.1     | alfaCocco, rPO4cocco
+# Riegman et al. (2000)        https://doi.org/10.1046/j.1529-8817.2000.99023.x  | rPO4cocco
+# Riley (1956)                 Bull. Bingham Oceanogr. Coll. 15, 15-46           | EXphy, g2
+# Suggett et al. (2007)        https://doi.org/10.1111/j.1529-8817.2007.00401.x  | MINc2chlCocco, alfaCocco
+# Thornton (2014)              https://doi.org/10.1080/09670262.2013.875596      | exulim, qexcr
+# van Bleijswijk et al. (1994) https://doi.org/10.1111/j.0022-3646.1994.00230.x  | MINc2chlCocco
+# Zondervan (2007)             https://doi.org/10.1016/j.dsr2.2006.12.004        | alfaCocco

@@ -77,12 +77,12 @@ contains
             _GET_BOTTOM_(self%id_topo,topo)
             _GET_(self%id_oxygen,oxygen)
 
-            par0log = max(-20.0_rk, log10(par0))
+            par0log = log10(max(par0, 1.0e-20_rk))
 
             _GET_(self%id_par,par)
             _GET_(self%id_depth,depth)
 
-            parlog = max(-20.0_rk, log10(par))
+            parlog = log10(max(par, 1.0e-20_rk))
 
             ! SPECIFY THE POSSIBLE LOCATIONS OF HIGH MIGRATOR CONCENTRATION !
 
@@ -165,7 +165,7 @@ contains
 
 
                    ! Set diagnostic based on presence
-                   if (upper_presence + lower_presence > 1.0_rk) then
+                   if (upper_presence + lower_presence > 1.0_rk .and. oxygen >= self%oxygen_threshold) then
                        _SET_DIAGNOSTIC_(self%id_present, 1.0_rk)
                    else
                        if (upper_presence > 0.9_rk .and. depth >= max(topo - 20.0_rk, 0.0_rk) .and. oxygen >= self%oxygen_threshold) then 
@@ -202,7 +202,7 @@ contains
                         
                         
                         ! Set diagnostic based on presence
-                        if (upper_presence + lower_presence > 1.0_rk) then
+                        if (upper_presence + lower_presence > 1.0_rk .and. oxygen >= self%oxygen_threshold) then
                             _SET_DIAGNOSTIC_(self%id_present, 1.0_rk)
                         else
                             if (upper_presence > 0.9_rk .and. depth >= max(topo - 20.0_rk, 0.0_rk) .and. oxygen >= self%oxygen_threshold) then 
@@ -237,17 +237,6 @@ contains
                 end if
 
             end if
-
-            ! This should ensure that each point at least receives the 0.0_rk value
-            if (upper_presence + lower_presence < 0.9_rk) then
-                if (depth <= self%depth_threshold) then
-                            upper_presence = 1.0_rk
-                else
-                   _SET_DIAGNOSTIC_(self%id_present,0.0_rk) 
-                end if    
-            end if 
-            ! 
-
 
             ! ------------------------------------------------------------- !
 

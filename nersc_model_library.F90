@@ -25,6 +25,7 @@ contains
       use dvm_upper_lower_boundaries_operational
       use dvm_weight_distribution
       use dvm_move
+      use dvm_swim
       use fabm_nersc_icealgae_G
       use nersc_light
       use nersc_ice_wind
@@ -53,6 +54,7 @@ contains
          case ('dvm_upper_lower_boundaries_operational'); allocate(type_upper_lower_boundaries_operational::model)
          case ('dvm_weight_distribution'); allocate(type_weight_distribution::model)
          case ('dvm_move'); allocate(type_move::model)
+         case ('dvm_swim'); allocate(type_swim::model)
          case ('icealgae_G'); allocate(type_nersc_icealgae_G::model)
          case ('light'); allocate(type_nersc_light::model)
          case ('ice_wind'); allocate(type_nersc_ice_wind::model)
